@@ -11,6 +11,7 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS, MOCK_RESTAURANTS } from '@zisti/shared';
 import { DishCard } from '../../components/DishCard';
 import { FloatingCartBar } from '../../components/FloatingCartBar';
@@ -19,6 +20,7 @@ import { useCartStore } from '../../store/cartStore';
 export default function RestaurantMenuScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const restaurant =
     MOCK_RESTAURANTS.find((r) => r.id === id) || MOCK_RESTAURANTS[0];
@@ -49,7 +51,7 @@ export default function RestaurantMenuScreen() {
           <View style={styles.overlay} />
 
           {/* Top Bar Actions */}
-          <View style={styles.navBar}>
+          <View style={[styles.navBar, { top: Math.max(insets.top, 20) + 8 }]}>
             <TouchableOpacity
               style={styles.circleBtn}
               onPress={() => router.back()}
@@ -185,12 +187,12 @@ export default function RestaurantMenuScreen() {
             </View>
           )}
 
-          <View style={{ height: 100 }} />
+          <View style={{ height: 100 + insets.bottom }} />
         </View>
       </ScrollView>
 
       {/* Floating View Cart Bar */}
-      <FloatingCartBar />
+      <FloatingCartBar respectBottomInset />
     </View>
   );
 }

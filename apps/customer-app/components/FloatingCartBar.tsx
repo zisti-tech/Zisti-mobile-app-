@@ -2,11 +2,17 @@ import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS, formatINR } from '@zisti/shared';
 import { useCartStore } from '../store/cartStore';
 
-export const FloatingCartBar: React.FC = () => {
+interface Props {
+  respectBottomInset?: boolean;
+}
+
+export const FloatingCartBar: React.FC<Props> = ({ respectBottomInset = false }) => {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const items = useCartStore((state) => state.items);
   const getBill = useCartStore((state) => state.getBill);
 
@@ -14,9 +20,10 @@ export const FloatingCartBar: React.FC = () => {
   if (totalQuantity === 0) return null;
 
   const bill = getBill();
+  const bottomOffset = respectBottomInset ? Math.max(insets.bottom, 12) + 10 : 14;
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { bottom: bottomOffset }]}>
       <TouchableOpacity
         style={styles.bar}
         activeOpacity={0.9}

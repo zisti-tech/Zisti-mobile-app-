@@ -14,6 +14,7 @@
     "mock-server": "node packages/mock-backend/src/index.js"
   },
   "devDependencies": {
+    "@expo/ngrok": "^4.1.3",
     "typescript": "^5.3.3"
   }
 }

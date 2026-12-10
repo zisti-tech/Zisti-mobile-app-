@@ -28,9 +28,7 @@
       "package": "com.zisti.delivery",
       "permissions": [
         "ACCESS_COARSE_LOCATION",
-        "ACCESS_FINE_LOCATION",
-        "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION"
+        "ACCESS_FINE_LOCATION"
       ]
     },
     "plugins": [
@@ -54,6 +52,12 @@
       "eas": {
         "projectId": "84fa4a51-92cc-4881-9349-cd40fa3d4f18"
       }
+    },
+    "runtimeVersion": {
+      "policy": "sdkVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/84fa4a51-92cc-4881-9349-cd40fa3d4f18"
     }
   }
 }
