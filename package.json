@@ -1,0 +1,19 @@
+{
+  "name": "zisti-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "start:customer": "npm run start --workspace=apps/customer-app",
+    "start:delivery": "npm run start --workspace=apps/delivery-app",
+    "customer": "npm run start --workspace=apps/customer-app",
+    "delivery": "npm run start --workspace=apps/delivery-app",
+    "mock-server": "node packages/mock-backend/src/index.js"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.3"
+  }
+}

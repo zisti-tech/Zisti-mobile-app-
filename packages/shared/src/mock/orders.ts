@@ -1,0 +1,90 @@
+import { Order } from '../types';
+
+export const MOCK_ACTIVE_ORDER: Order = {
+  id: 'Z123456',
+  customerId: 'cust-101',
+  customerName: 'Rahul Sharma',
+  customerPhone: '+91 98765 43210',
+  deliveryAddress: {
+    label: 'Home',
+    addressLine: '123, 4th Cross, HSR Layout',
+    city: 'Bangalore',
+    pincode: '560102',
+    coordinates: {
+      latitude: 12.9121,
+      longitude: 77.6446,
+    },
+  },
+  restaurant: {
+    id: 'rest-1',
+    name: 'Spice Villa',
+    address: '14th Main, Sector 4, HSR Layout, Bangalore',
+    coordinates: {
+      latitude: 12.9165,
+      longitude: 77.6512,
+    },
+  },
+  items: [
+    {
+      restaurantId: 'rest-1',
+      restaurantName: 'Spice Villa',
+      quantity: 1,
+      menuItem: {
+        id: 'item-101',
+        name: 'Chicken Biryani',
+        description: 'Fragrant basmati rice layered with spiced chicken',
+        price: 299,
+        isVeg: false,
+        imageUrl: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=500&q=80',
+        category: 'Recommended',
+        isAvailable: true,
+      },
+    },
+    {
+      restaurantId: 'rest-1',
+      restaurantName: 'Spice Villa',
+      quantity: 1,
+      menuItem: {
+        id: 'item-103',
+        name: 'Garlic Naan',
+        description: 'Fresh tandoor baked garlic flatbread',
+        price: 49,
+        isVeg: true,
+        imageUrl: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?w=500&q=80',
+        category: 'Recommended',
+        isAvailable: true,
+      },
+    },
+  ],
+  pricing: {
+    itemTotal: 348,
+    discount: 150,
+    deliveryFee: 30,
+    platformFee: 5,
+    taxes: 0,
+    grandTotal: 233,
+  },
+  couponApplied: {
+    code: 'ZISTI50',
+    title: '50% off up to ₹150',
+    description: 'Special discount applied',
+    flatDiscount: 150,
+    minOrderValue: 199,
+  },
+  paymentMethod: 'UPI',
+  status: 'OUT_FOR_DELIVERY',
+  otp: '4821',
+  placedAt: '12:15 PM',
+  estimatedDeliveryTime: '12:55 PM',
+  deliveryPartner: {
+    id: 'DP-6087',
+    name: 'Vikram Singh',
+    phone: '+91 98765 01234',
+    rating: 4.9,
+    vehicleNumber: 'KA 01 EK 8842',
+    currentLocation: {
+      latitude: 12.9142,
+      longitude: 77.6478,
+    },
+  },
+};
