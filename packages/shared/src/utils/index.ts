@@ -1,7 +1,29 @@
-import { BillBreakdown, CartItem, Coupon } from '../types';
+import type { BillBreakdown, CartItem, Coupon, SelectedCustomisation } from '../types';
 
 export const formatINR = (amount: number): string => {
   return `₹${Math.round(amount).toLocaleString('en-IN')}`;
+};
+
+export const buildCartItemKey = (
+  menuItemId: string,
+  selectedCustomisations?: SelectedCustomisation[]
+): string => {
+  if (!selectedCustomisations || selectedCustomisations.length === 0) {
+    return menuItemId;
+  }
+  const normalized = [...selectedCustomisations]
+    .sort((a, b) => `${a.groupId}:${a.optionId}`.localeCompare(`${b.groupId}:${b.optionId}`))
+    .map((c) => `${c.groupId}:${c.optionId}`)
+    .join('|');
+  return `${menuItemId}::${normalized}`;
+};
+
+export const getCartItemUnitPrice = (item: Pick<CartItem, 'menuItem' | 'selectedCustomisations'>): number => {
+  const addonsTotal = (item.selectedCustomisations ?? []).reduce(
+    (sum, c) => sum + Math.max(0, Number(c.additionalPrice) || 0),
+    0
+  );
+  return item.menuItem.price + addonsTotal;
 };
 
 export const calculateBill = (
@@ -9,16 +31,16 @@ export const calculateBill = (
   coupon?: Coupon | null
 ): BillBreakdown => {
   const itemTotal = items.reduce(
-    (sum, item) => sum + item.menuItem.price * item.quantity,
+    (sum, item) => sum + getCartItemUnitPrice(item) * item.quantity,
     0
   );
 
   let discount = 0;
   if (coupon && itemTotal >= coupon.minOrderValue) {
     if (coupon.flatDiscount) {
-      discount = coupon.flatDiscount;
+      discount = Math.round(coupon.flatDiscount);
     } else if (coupon.discountPercentage) {
-      const calculated = (itemTotal * coupon.discountPercentage) / 100;
+      const calculated = Math.round((itemTotal * coupon.discountPercentage) / 100);
       discount = coupon.maxDiscount ? Math.min(calculated, coupon.maxDiscount) : calculated;
     }
   }

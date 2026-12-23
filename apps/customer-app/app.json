@@ -2,7 +2,7 @@
   "expo": {
     "name": "Zisti - Very Tasty!",
     "slug": "zisti-customer",
-    "owner": "sujith22",
+    "owner": "sujith22s-team",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -38,7 +38,8 @@
         {
           "locationWhenInUsePermission": "Zisti uses your location to deliver food and track your order."
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true

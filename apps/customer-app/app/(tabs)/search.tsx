@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   View,
   Text,
   TextInput,
@@ -10,14 +11,25 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, MOCK_RESTAURANTS } from '@zisti/shared';
+import { COLORS } from '@zisti/shared';
 import { RestaurantCard } from '../../components/RestaurantCard';
+import { useCatalogueStore } from '../../store/catalogueStore';
 
 export default function SearchScreen() {
   const router = useRouter();
   const [query, setQuery] = useState('');
+  const {
+    restaurants,
+    isLoading,
+    error,
+    loadRestaurants,
+  } = useCatalogueStore();
 
-  const searchResults = MOCK_RESTAURANTS.filter((r) => {
+  useEffect(() => {
+    void loadRestaurants();
+  }, [loadRestaurants]);
+
+  const searchResults = restaurants.filter((r) => {
     if (!query.trim()) return true;
     const lower = query.toLowerCase();
     return (
@@ -76,17 +88,37 @@ export default function SearchScreen() {
         </View>
 
         {/* Results */}
-        <Text style={styles.resultsCount}>
-          {searchResults.length} {searchResults.length === 1 ? 'restaurant found' : 'restaurants found'}
-        </Text>
+        {isLoading && restaurants.length === 0 ? (
+          <View style={{ paddingVertical: 32, alignItems: 'center', gap: 8 }}>
+            <ActivityIndicator size="small" color={COLORS.primary} />
+            <Text style={styles.resultsCount}>Loading restaurants...</Text>
+          </View>
+        ) : error && restaurants.length === 0 ? (
+          <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
+            <Text style={styles.resultsCount}>{error}</Text>
+            <TouchableOpacity
+              style={[styles.tagPill, styles.tagPillActive]}
+              onPress={() => void loadRestaurants(true)}
+            >
+              <Text style={[styles.tagText, styles.tagTextActive]}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <>
+            <Text style={styles.resultsCount}>
+              {searchResults.length}{' '}
+              {searchResults.length === 1 ? 'restaurant found' : 'restaurants found'}
+            </Text>
 
-        {searchResults.map((restaurant) => (
-          <RestaurantCard
-            key={restaurant.id}
-            restaurant={restaurant}
-            onPress={() => router.push(`/restaurant/${restaurant.id}`)}
-          />
-        ))}
+            {searchResults.map((restaurant) => (
+              <RestaurantCard
+                key={restaurant.id}
+                restaurant={restaurant}
+                onPress={() => router.push(`/restaurant/${restaurant.id}`)}
+              />
+            ))}
+          </>
+        )}
 
         <View style={{ height: 40 }} />
       </ScrollView>

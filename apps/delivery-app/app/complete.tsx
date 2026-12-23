@@ -1,12 +1,12 @@
-import React, { useState, useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
-  View,
+  Alert,
+  Linking,
+  StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  StyleSheet,
-  Alert,
-  Linking,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -18,34 +18,45 @@ export default function CompleteDeliveryScreen() {
   const router = useRouter();
   const { activeDelivery, completeDelivery } = useDeliveryStore();
 
-  const [otp, setOtp] = useState(['4', '8', '2', '1']);
+  const [otp, setOtp] = useState(['', '', '', '']);
   const [isVerifying, setIsVerifying] = useState(false);
 
   const inputRefs = [
-    useRef<any>(null),
-    useRef<any>(null),
-    useRef<any>(null),
-    useRef<any>(null),
+    useRef<React.ComponentRef<typeof TextInput> | null>(null),
+    useRef<React.ComponentRef<typeof TextInput> | null>(null),
+    useRef<React.ComponentRef<typeof TextInput> | null>(null),
+    useRef<React.ComponentRef<typeof TextInput> | null>(null),
   ];
 
   const handleDigitChange = (value: string, index: number) => {
+    const cleaned = value.replace(/\D/g, '');
+    if (cleaned.length > 1) {
+      const next = ['', '', '', ''];
+      for (let i = 0; i < 4; i++) {
+        next[i] = cleaned[i] || '';
+      }
+      setOtp(next);
+      inputRefs[Math.min(cleaned.length - 1, 3)].current?.focus();
+      return;
+    }
+
     const newOtp = [...otp];
-    newOtp[index] = value;
+    newOtp[index] = cleaned;
     setOtp(newOtp);
 
-    // Auto-focus next input
-    if (value && index < 3) {
+    if (cleaned && index < 3) {
       inputRefs[index + 1].current?.focus();
     }
   };
 
-  const handleKeyPress = (e: any, index: number) => {
+  const handleKeyPress = (e: { nativeEvent: { key: string } }, index: number) => {
     if (e.nativeEvent.key === 'Backspace' && !otp[index] && index > 0) {
       inputRefs[index - 1].current?.focus();
     }
   };
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
+    if (!activeDelivery || isVerifying) return;
     const fullOtp = otp.join('');
     if (fullOtp.length < 4) {
       Alert.alert('Incomplete OTP', 'Please enter all 4 digits of the delivery OTP.');
@@ -53,14 +64,12 @@ export default function CompleteDeliveryScreen() {
     }
 
     setIsVerifying(true);
-    setTimeout(() => {
-      const success = completeDelivery(fullOtp);
-      setIsVerifying(false);
-
-      if (success) {
+    try {
+      const res = await completeDelivery(fullOtp);
+      if (res.ok) {
         Alert.alert(
-          '🎉 Delivery Completed!',
-          `Order #${activeDelivery?.orderId || 'Z123456'} has been delivered successfully. ${formatINR(activeDelivery?.payout || 62)} credited to your earnings!`,
+          'Delivery Completed!',
+          `Order #${activeDelivery.orderId} has been delivered successfully. ${formatINR(activeDelivery.payout)} credited to your earnings!`,
           [
             {
               text: 'View Earnings',
@@ -68,18 +77,53 @@ export default function CompleteDeliveryScreen() {
             },
           ]
         );
+      } else if (res.code === 'BACKEND_UNAVAILABLE') {
+        Alert.alert(
+          'Verification Unavailable',
+          res.message || 'Delivery OTP verification backend is not configured yet.'
+        );
       } else {
         Alert.alert(
           'Invalid OTP',
-          `The OTP entered does not match. Ask the customer for the 4-digit code shown on their tracking screen (Test code: 4821).`
+          res.message || 'The OTP entered does not match. Ask the customer for the 4-digit code shown on their tracking screen.'
         );
       }
-    }, 600);
+    } finally {
+      setIsVerifying(false);
+    }
   };
 
   const handleCallCustomer = () => {
-    Linking.openURL(`tel:${activeDelivery?.customerPhone || '9876543210'}`);
+    if (!activeDelivery?.customerPhone) {
+      Alert.alert('Unavailable', 'Customer phone number is not available.');
+      return;
+    }
+    Linking.openURL(`tel:${activeDelivery.customerPhone}`);
   };
+
+  if (!activeDelivery) {
+    return (
+      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+        <View style={styles.header}>
+          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+            <Ionicons name="arrow-back" size={24} color={COLORS.textPrimary} />
+          </TouchableOpacity>
+          <Text style={styles.headerTitle}>Complete Delivery</Text>
+          <View style={{ width: 24 }} />
+        </View>
+        <View style={styles.emptyBox}>
+          <Ionicons name="bicycle-outline" size={44} color={COLORS.textMuted} />
+          <Text style={styles.emptyTitle}>No Active Delivery</Text>
+          <Text style={styles.emptySub}>
+            There is no active delivery requiring OTP verification right now.
+          </Text>
+          <TouchableOpacity style={styles.emptyBtn} onPress={() => router.replace('/(tabs)')}>
+            <Text style={styles.emptyBtnText}>Back to Home</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
@@ -88,7 +132,7 @@ export default function CompleteDeliveryScreen() {
         <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={24} color={COLORS.textPrimary} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Order #{activeDelivery?.orderId || 'Z123456'}</Text>
+        <Text style={styles.headerTitle}>Order #{activeDelivery.orderId}</Text>
         <View style={{ width: 24 }} />
       </View>
 
@@ -99,11 +143,9 @@ export default function CompleteDeliveryScreen() {
             <Ionicons name="person" size={24} color={COLORS.primary} />
           </View>
           <View style={styles.customerDetails}>
-            <Text style={styles.customerName}>
-              {activeDelivery?.customerName || 'Rahul Sharma'}
-            </Text>
+            <Text style={styles.customerName}>{activeDelivery.customerName}</Text>
             <Text style={styles.customerAddress} numberOfLines={2}>
-              {activeDelivery?.dropAddress || '123, 4th Cross, HSR Layout, Bangalore'}
+              {activeDelivery.dropAddress}
             </Text>
           </View>
         </View>
@@ -120,10 +162,12 @@ export default function CompleteDeliveryScreen() {
             {otp.map((digit, index) => (
               <TextInput
                 key={index}
-                ref={inputRefs[index]}
-                style={[styles.otpBox, digit && styles.otpBoxFilled]}
+                ref={(el) => {
+                  inputRefs[index].current = el;
+                }}
+                style={[styles.otpBox, digit ? styles.otpBoxFilled : null]}
                 keyboardType="number-pad"
-                maxLength={1}
+                maxLength={index === 0 ? 4 : 1}
                 value={digit}
                 onChangeText={(val) => handleDigitChange(val, index)}
                 onKeyPress={(e) => handleKeyPress(e, index)}
@@ -134,16 +178,20 @@ export default function CompleteDeliveryScreen() {
         </View>
 
         {/* Contact Customer Option */}
-        <TouchableOpacity
-          style={styles.contactRow}
-          onPress={handleCallCustomer}
-          activeOpacity={0.75}
-        >
-          <View style={styles.callCircle}>
-            <Ionicons name="call" size={18} color={COLORS.success} />
-          </View>
-          <Text style={styles.contactText}>Call Customer ({activeDelivery?.customerName || 'Rahul Sharma'})</Text>
-        </TouchableOpacity>
+        {activeDelivery.customerPhone ? (
+          <TouchableOpacity
+            style={styles.contactRow}
+            onPress={handleCallCustomer}
+            activeOpacity={0.75}
+          >
+            <View style={styles.callCircle}>
+              <Ionicons name="call" size={18} color={COLORS.success} />
+            </View>
+            <Text style={styles.contactText}>
+              Call Customer ({activeDelivery.customerName})
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       {/* Bottom CTA */}
@@ -152,7 +200,7 @@ export default function CompleteDeliveryScreen() {
           style={[styles.confirmBtn, isVerifying && { opacity: 0.7 }]}
           disabled={isVerifying}
           activeOpacity={0.9}
-          onPress={handleConfirm}
+          onPress={() => void handleConfirm()}
         >
           <Text style={styles.confirmBtnText}>
             {isVerifying ? 'Verifying...' : 'Confirm Delivery'}
@@ -182,9 +230,40 @@ const styles = StyleSheet.create({
     padding: 4,
   },
   headerTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+  },
+  emptyBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 28,
+  },
+  emptyTitle: {
     fontSize: 18,
     fontWeight: '800',
     color: COLORS.textPrimary,
+    marginTop: 12,
+  },
+  emptySub: {
+    fontSize: 13,
+    color: COLORS.textMuted,
+    textAlign: 'center',
+    marginTop: 6,
+    lineHeight: 19,
+  },
+  emptyBtn: {
+    marginTop: 18,
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 22,
+    paddingVertical: 12,
+    borderRadius: 10,
+  },
+  emptyBtnText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 14,
   },
   content: {
     flex: 1,
@@ -196,7 +275,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
-    padding: 14,
+    padding: 16,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.04,
@@ -204,16 +283,16 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   customerAvatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: COLORS.primaryLight,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#FEF2F2',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 12,
   },
   customerDetails: {
     flex: 1,
+    marginLeft: 14,
   },
   customerName: {
     fontSize: 16,
@@ -221,15 +300,15 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
   },
   customerAddress: {
-    fontSize: 12.5,
+    fontSize: 13,
     color: COLORS.textSecondary,
     marginTop: 2,
     lineHeight: 18,
   },
   otpSectionCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 24,
+    borderRadius: 14,
+    padding: 20,
     alignItems: 'center',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
@@ -238,32 +317,31 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   otpHeroTitle: {
-    fontSize: 22,
+    fontSize: 18,
     fontWeight: '800',
     color: COLORS.textPrimary,
-    marginBottom: 6,
   },
   otpInstructions: {
     fontSize: 13,
     color: COLORS.textMuted,
     textAlign: 'center',
+    marginTop: 6,
     lineHeight: 18,
-    marginBottom: 24,
-    paddingHorizontal: 12,
   },
   otpRow: {
     flexDirection: 'row',
     gap: 12,
+    marginTop: 20,
   },
   otpBox: {
-    width: 58,
-    height: 64,
+    width: 56,
+    height: 62,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: '#E5E7EB',
     backgroundColor: '#F9FAFB',
     textAlign: 'center',
-    fontSize: 26,
+    fontSize: 24,
     fontWeight: '800',
     color: COLORS.textPrimary,
   },
@@ -274,11 +352,9 @@ const styles = StyleSheet.create({
   contactRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
-    paddingVertical: 14,
-    paddingHorizontal: 16,
+    padding: 14,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.04,
@@ -286,13 +362,13 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   callCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: '#DCFCE7',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 10,
+    marginRight: 12,
   },
   contactText: {
     fontSize: 14,
@@ -300,8 +376,8 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
   },
   bottomBar: {
-    padding: 16,
     backgroundColor: '#FFFFFF',
+    padding: 16,
     borderTopWidth: 1,
     borderTopColor: '#EEEEEE',
   },
@@ -310,11 +386,6 @@ const styles = StyleSheet.create({
     paddingVertical: 15,
     borderRadius: 14,
     alignItems: 'center',
-    shadowColor: COLORS.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    elevation: 4,
   },
   confirmBtnText: {
     color: '#FFFFFF',

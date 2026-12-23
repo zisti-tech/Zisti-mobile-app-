@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   View,
   Text,
   TextInput,
@@ -12,22 +13,116 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, FOOD_CATEGORIES, MOCK_RESTAURANTS } from '@zisti/shared';
+import { COLORS, FOOD_CATEGORIES } from '@zisti/shared';
+import { useCatalogueStore } from '../../store/catalogueStore';
 import { RestaurantCard } from '../../components/RestaurantCard';
 import { FloatingCartBar } from '../../components/FloatingCartBar';
+import { AppSidebar } from '../../components/AppSidebar';
+import {
+  PackagesCoverflowCarousel,
+  PackageCarouselItem,
+} from '../../components/PackagesCoverflowCarousel';
+import { CategoryCarousel } from '../../components/CategoryCarousel';
+import { PromoHeroBanner } from '../../components/PromoHeroBanner';
+import { useRewardsStore } from '../../store/rewardsStore';
+import { useAuthStore } from '../../store/authStore';
+
+const PACKAGE_CAROUSEL_ITEMS: PackageCarouselItem[] = [
+  {
+    key: 'monthly',
+    title: 'Monthly\nLunch Box',
+    tag: 'Save 20%',
+    icon: 'calendar-outline',
+    route: '/packages/monthly-lunch',
+    tint: '#FEF2F2',
+    color: COLORS.primary,
+    image: require('../../assets/packages/monthly-lunch.jpg'),
+    fallbackBg: '#3B2314',
+  },
+  {
+    key: 'party',
+    title: 'Mini\nParty Box',
+    tag: '10–20 Guests',
+    icon: 'people-outline',
+    route: '/packages/mini-party',
+    tint: '#FFF7ED',
+    color: '#EA580C',
+    image: require('../../assets/packages/mini-party.jpg'),
+    fallbackBg: '#3D2210',
+  },
+  {
+    key: 'mealpass',
+    title: 'Meal Pass\nWallet',
+    tag: '+10% Extra',
+    icon: 'wallet-outline',
+    route: '/meal-pass',
+    tint: '#ECFDF5',
+    color: '#059669',
+    image: require('../../assets/packages/meal-pass.jpg'),
+    fallbackBg: '#1B2E24',
+  },
+  {
+    key: 'school',
+    title: 'School &\nOffice Box',
+    tag: 'Daily / Bulk',
+    icon: 'briefcase-outline',
+    route: '/packages/school-office',
+    tint: '#EFF6FF',
+    color: '#2563EB',
+    image: require('../../assets/packages/school-office.jpg'),
+    fallbackBg: '#262930',
+  },
+  {
+    key: 'sunday',
+    title: 'Sunday\nwith Zisti',
+    tag: 'Family of 4',
+    icon: 'sunny-outline',
+    route: '/packages/sunday-zisti',
+    tint: '#FEFCE8',
+    color: '#CA8A04',
+    image: require('../../assets/packages/sunday-zisti.jpg'),
+    fallbackBg: '#3A2612',
+  },
+];
 
 export default function HomeScreen() {
   const router = useRouter();
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const filteredRestaurants = MOCK_RESTAURANTS.filter((r) => {
+  const { user, isAuthenticated } = useAuthStore();
+  const customerId = !isAuthenticated || user?.isGuest ? 'cust-101' : user?.id || 'cust-101';
+  const cards = useRewardsStore(
+    (s) => s.cardsByCustomer[customerId] ?? s.cardsByCustomer['cust-101']
+  );
+  const currentCard =
+    cards?.find((c) => c.status === 'LOCKED' || c.status === 'READY_TO_SCRATCH') ||
+    cards?.[cards.length - 1];
+
+  const {
+    restaurants,
+    isLoading: isCatalogueLoading,
+    error: catalogueError,
+    loadRestaurants,
+  } = useCatalogueStore();
+
+  useEffect(() => {
+    void loadRestaurants();
+  }, [loadRestaurants]);
+
+  const filteredRestaurants = restaurants.filter((r) => {
     const matchesSearch =
       r.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       r.cuisines.some((c) => c.toLowerCase().includes(searchQuery.toLowerCase()));
 
     const matchesCategory = selectedCategory
-      ? r.cuisines.some((c) => c.toLowerCase().includes(selectedCategory.toLowerCase()))
+      ? r.cuisines.some((c) => c.toLowerCase().includes(selectedCategory.toLowerCase())) ||
+        r.menuItems.some(
+          (m) =>
+            m.name.toLowerCase().includes(selectedCategory.toLowerCase()) ||
+            m.category.toLowerCase().includes(selectedCategory.toLowerCase())
+        )
       : true;
 
     return matchesSearch && matchesCategory;
@@ -37,8 +132,16 @@ export default function HomeScreen() {
     <SafeAreaView style={styles.container} edges={['top']}>
       <StatusBar style="dark" />
 
-      {/* Header: Delivery Address */}
+      {/* Header: Menu Button + Delivery Address */}
       <View style={styles.header}>
+        <TouchableOpacity
+          style={styles.menuBtn}
+          onPress={() => setSidebarOpen(true)}
+          accessibilityLabel="Open navigation sidebar"
+        >
+          <Ionicons name="menu" size={24} color={COLORS.textPrimary} />
+        </TouchableOpacity>
+
         <View style={styles.locationContainer}>
           <Ionicons name="location" size={20} color={COLORS.primary} />
           <View style={styles.locationTextWrapper}>
@@ -86,69 +189,56 @@ export default function HomeScreen() {
           ) : null}
         </View>
 
-        {/* Promo Hero Banner */}
+        {/* Upgraded Editorial Promotional Hero Banner */}
+        <PromoHeroBanner onSelectOffer={(targetRoute) => router.push(targetRoute as any)} />
+
+        {/* Scratch & Win Progress Banner */}
         <TouchableOpacity
-          style={styles.promoBanner}
-          activeOpacity={0.92}
-          onPress={() => router.push('/restaurant/rest-1')}
+          style={styles.scratchBanner}
+          activeOpacity={0.9}
+          onPress={() => router.push('/rewards')}
         >
-          <View style={styles.promoTextCol}>
-            <View style={styles.tagBadge}>
-              <Text style={styles.tagText}>LIMITED OFFER</Text>
-            </View>
-            <Text style={styles.promoTitle}>Flat 50% OFF</Text>
-            <Text style={styles.promoSubtitle}>on your first order</Text>
-            <View style={styles.orderNowPill}>
-              <Text style={styles.orderNowText}>Order Now</Text>
-              <Ionicons name="arrow-forward" size={12} color={COLORS.primary} style={{ marginLeft: 4 }} />
+          <View style={styles.scratchLeft}>
+            <Image
+              source={require('../../assets/zisti-logo.png')}
+              style={styles.scratchIconBox}
+              resizeMode="cover"
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.scratchTitle}>
+                {currentCard && isAuthenticated && !user?.isGuest
+                  ? `Scratch & Win (${currentCard.piecesUnlocked}/4 Orders)`
+                  : 'Scratch & Win'}
+              </Text>
+              <Text style={styles.scratchSub} numberOfLines={1}>
+                {!isAuthenticated || user?.isGuest
+                  ? 'Sign in and place ₹200+ orders to unlock rewards'
+                  : currentCard
+                  ? currentCard.status === 'READY_TO_SCRATCH'
+                    ? 'Puzzle complete! Tap to scratch & win'
+                    : `${4 - currentCard.piecesUnlocked} more ₹200+ order(s) to unlock`
+                  : 'Order ₹200+ to start unlocking puzzle pieces'}
+              </Text>
             </View>
           </View>
-          <Image
-            source={{
-              uri: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=500&q=80',
-            }}
-            style={styles.promoImage}
-            resizeMode="cover"
-          />
+          <Ionicons name="chevron-forward" size={18} color="#B45309" />
         </TouchableOpacity>
 
-        {/* Category Pills */}
-        <View style={styles.categorySection}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.categoryScroll}
-          >
-            {FOOD_CATEGORIES.map((cat) => {
-              const isSelected = selectedCategory === cat.name;
-              return (
-                <TouchableOpacity
-                  key={cat.id}
-                  style={[
-                    styles.categoryItem,
-                    isSelected && styles.categoryItemSelected,
-                  ]}
-                  activeOpacity={0.8}
-                  onPress={() =>
-                    setSelectedCategory(isSelected ? null : cat.name)
-                  }
-                >
-                  <View style={styles.categoryIconCircle}>
-                    <Text style={styles.categoryEmoji}>{cat.icon}</Text>
-                  </View>
-                  <Text
-                    style={[
-                      styles.categoryName,
-                      isSelected && styles.categoryNameSelected,
-                    ]}
-                  >
-                    {cat.name}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        </View>
+        {/* Special Food Packages & Meal Pass 3D Coverflow Carousel */}
+        <PackagesCoverflowCarousel
+          items={PACKAGE_CAROUSEL_ITEMS}
+          onSelect={(pkg) => router.push(pkg.route as any)}
+          onOpenMenu={() => setSidebarOpen(true)}
+        />
+
+        {/* 3D Floating Food Categories */}
+        <CategoryCarousel
+          categories={FOOD_CATEGORIES}
+          selectedCategory={selectedCategory}
+          onSelectCategory={(catName) =>
+            setSelectedCategory((prev) => (prev === catName ? null : catName))
+          }
+        />
 
         {/* Top Restaurants Header */}
         <View style={styles.sectionHeaderRow}>
@@ -159,19 +249,58 @@ export default function HomeScreen() {
         </View>
 
         {/* Restaurant Cards */}
-        {filteredRestaurants.map((restaurant) => (
-          <RestaurantCard
-            key={restaurant.id}
-            restaurant={restaurant}
-            onPress={() => router.push(`/restaurant/${restaurant.id}`)}
-          />
-        ))}
+        {isCatalogueLoading && restaurants.length === 0 ? (
+          <View style={styles.emptyFilterCard}>
+            <ActivityIndicator size="small" color={COLORS.primary} />
+            <Text style={styles.emptyFilterTitle}>Loading restaurants...</Text>
+          </View>
+        ) : catalogueError && restaurants.length === 0 ? (
+          <View style={styles.emptyFilterCard}>
+            <Ionicons name="cloud-offline-outline" size={26} color={COLORS.primary} />
+            <Text style={styles.emptyFilterTitle}>Unable to load restaurants</Text>
+            <Text style={styles.emptyFilterSub}>{catalogueError}</Text>
+            <TouchableOpacity
+              style={styles.resetFilterBtn}
+              onPress={() => void loadRestaurants(true)}
+            >
+              <Text style={styles.resetFilterText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filteredRestaurants.length > 0 ? (
+          filteredRestaurants.map((restaurant) => (
+            <RestaurantCard
+              key={restaurant.id}
+              restaurant={restaurant}
+              onPress={() => router.push(`/restaurant/${restaurant.id}`)}
+            />
+          ))
+        ) : (
+          <View style={styles.emptyFilterCard}>
+            <Ionicons name="restaurant-outline" size={26} color={COLORS.textMuted} />
+            <Text style={styles.emptyFilterTitle}>No matching restaurants</Text>
+            <Text style={styles.emptyFilterSub}>
+              No restaurants matched your current search or category filter.
+            </Text>
+            <TouchableOpacity
+              style={styles.resetFilterBtn}
+              onPress={() => {
+                setSelectedCategory(null);
+                setSearchQuery('');
+              }}
+            >
+              <Text style={styles.resetFilterText}>Show All Restaurants</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         <View style={{ height: 80 }} />
       </ScrollView>
 
       {/* Floating Bottom Cart Bar */}
       <FloatingCartBar />
+
+      {/* Sidebar Drawer */}
+      <AppSidebar visible={sidebarOpen} onClose={() => setSidebarOpen(false)} />
     </SafeAreaView>
   );
 }
@@ -188,6 +317,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 10,
     backgroundColor: '#FFFFFF',
+  },
+  menuBtn: {
+    padding: 6,
+    marginRight: 8,
+    borderRadius: 10,
+    backgroundColor: '#F3F4F6',
   },
   locationContainer: {
     flexDirection: 'row',
@@ -246,108 +381,43 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: COLORS.textPrimary,
   },
-  promoBanner: {
-    backgroundColor: COLORS.primary,
-    borderRadius: 18,
-    flexDirection: 'row',
-    overflow: 'hidden',
-    marginBottom: 20,
-    minHeight: 140,
-    shadowColor: COLORS.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 10,
-    elevation: 4,
-  },
-  promoTextCol: {
-    flex: 1.2,
-    padding: 16,
-    justifyContent: 'center',
-  },
-  tagBadge: {
-    backgroundColor: 'rgba(255, 255, 255, 0.2)',
-    alignSelf: 'flex-start',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    marginBottom: 6,
-  },
-  tagText: {
-    color: '#FFFFFF',
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-  promoTitle: {
-    color: '#FFFFFF',
-    fontSize: 22,
-    fontWeight: '900',
-  },
-  promoSubtitle: {
-    color: 'rgba(255, 255, 255, 0.9)',
-    fontSize: 13,
-    fontWeight: '500',
-    marginTop: 2,
-    marginBottom: 10,
-  },
-  orderNowPill: {
-    backgroundColor: '#FFFFFF',
+  scratchBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 20,
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1.5,
+    borderColor: '#FDE68A',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    marginBottom: 18,
   },
-  orderNowText: {
-    color: COLORS.primary,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  promoImage: {
-    width: 140,
-    height: '100%',
-  },
-  categorySection: {
-    marginBottom: 20,
-  },
-  categoryScroll: {
+  scratchLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
     paddingRight: 8,
-    gap: 14,
   },
-  categoryItem: {
-    alignItems: 'center',
-  },
-  categoryItemSelected: {
-    transform: [{ scale: 1.05 }],
-  },
-  categoryIconCircle: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    backgroundColor: '#FFFFFF',
+  scratchIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#FEF3C7',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 6,
-    borderWidth: 1,
-    borderColor: '#EEEEEE',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 2,
+    marginRight: 10,
   },
-  categoryEmoji: {
-    fontSize: 26,
+  scratchTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#92400E',
   },
-  categoryName: {
-    fontSize: 12,
+  scratchSub: {
+    fontSize: 11.5,
     fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  categoryNameSelected: {
-    color: COLORS.primary,
-    fontWeight: '700',
+    color: '#B45309',
+    marginTop: 1,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
@@ -364,5 +434,38 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: COLORS.primary,
+  },
+  emptyFilterCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 20,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginBottom: 12,
+  },
+  emptyFilterTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+    marginTop: 8,
+  },
+  emptyFilterSub: {
+    fontSize: 12.5,
+    color: COLORS.textMuted,
+    textAlign: 'center',
+    marginTop: 4,
+    marginBottom: 12,
+  },
+  resetFilterBtn: {
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  resetFilterText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
   },
 });

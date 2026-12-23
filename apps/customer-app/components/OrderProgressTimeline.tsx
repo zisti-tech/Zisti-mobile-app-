@@ -2,64 +2,62 @@ import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, OrderStatus } from '@zisti/shared';
+import { getOrderTimelineState } from '../utils/orderTracking';
 
 interface Props {
   currentStatus: OrderStatus;
   placedTime?: string;
-  preparingTime?: string;
-  pickedUpTime?: string;
-  outForDeliveryTime?: string;
   estimatedDeliveryTime?: string;
+  statusTimestamps?: Partial<Record<OrderStatus, string>>;
+  cancellationReason?: string;
 }
 
 export const OrderProgressTimeline: React.FC<Props> = ({
   currentStatus,
-  placedTime = '12:15 PM',
-  preparingTime = '12:22 PM',
-  pickedUpTime = '12:35 PM',
-  outForDeliveryTime = '12:40 PM',
-  estimatedDeliveryTime = 'Expected by 12:55 PM',
+  placedTime,
+  estimatedDeliveryTime,
+  statusTimestamps,
+  cancellationReason,
 }) => {
-  const steps: { key: OrderStatus; label: string; time: string; index: number }[] = [
-    { key: 'ORDER_PLACED', label: 'Order Placed', time: placedTime, index: 1 },
-    { key: 'PREPARING', label: 'Preparing Your Food', time: preparingTime, index: 2 },
-    { key: 'PICKED_UP', label: 'Picked Up by Delivery Partner', time: pickedUpTime, index: 3 },
-    { key: 'OUT_FOR_DELIVERY', label: 'Out for Delivery', time: outForDeliveryTime, index: 4 },
-    { key: 'DELIVERED', label: 'Delivered', time: estimatedDeliveryTime, index: 5 },
-  ];
-
-  const statusOrder: Record<OrderStatus, number> = {
-    ORDER_PLACED: 1,
-    PREPARING: 2,
-    PICKED_UP: 3,
-    OUT_FOR_DELIVERY: 4,
-    DELIVERED: 5,
-    CANCELLED: 0,
-  };
-
-  const currentIndex = statusOrder[currentStatus] || 4;
+  const { steps, terminalOutcome } = getOrderTimelineState({
+    currentStatus,
+    statusTimestamps,
+    placedAt: placedTime,
+    estimatedDeliveryTime,
+    cancellationReason,
+  });
 
   return (
     <View style={styles.container}>
+      {terminalOutcome && (
+        <View style={styles.terminalBanner}>
+          <Ionicons name="close-circle" size={20} color="#DC2626" style={{ marginRight: 10 }} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.terminalTitle}>{terminalOutcome.title}</Text>
+            <Text style={styles.terminalDesc}>{terminalOutcome.description}</Text>
+            {terminalOutcome.time ? (
+              <Text style={styles.terminalTime}>{terminalOutcome.time}</Text>
+            ) : null}
+          </View>
+        </View>
+      )}
+
       {steps.map((step, idx) => {
-        const isPassed = step.index < currentIndex;
-        const isCurrent = step.index === currentIndex;
         const isLast = idx === steps.length - 1;
 
         return (
-          <View key={step.key} style={styles.stepRow}>
-            {/* Timeline icon + vertical line */}
+          <View key={step.status} style={styles.stepRow}>
             <View style={styles.indicatorCol}>
               <View
                 style={[
                   styles.circle,
-                  isPassed && styles.circlePassed,
-                  isCurrent && styles.circleCurrent,
+                  step.completed && styles.circlePassed,
+                  step.active && styles.circleCurrent,
                 ]}
               >
-                {isPassed ? (
-                  <Ionicons name="checkmark" size={13} color="#FFFFFF" />
-                ) : isCurrent ? (
+                {step.completed ? (
+                  <Ionicons name="checkmark" size={12} color="#FFFFFF" />
+                ) : step.active ? (
                   <View style={styles.currentDot} />
                 ) : (
                   <View style={styles.pendingDot} />
@@ -69,23 +67,23 @@ export const OrderProgressTimeline: React.FC<Props> = ({
                 <View
                   style={[
                     styles.verticalLine,
-                    isPassed ? styles.linePassed : styles.linePending,
+                    step.completed ? styles.linePassed : styles.linePending,
                   ]}
                 />
               )}
             </View>
 
-            {/* Step text & time */}
             <View style={styles.textCol}>
               <Text
                 style={[
                   styles.stepTitle,
-                  (isPassed || isCurrent) && styles.stepTitleActive,
+                  (step.completed || step.active) && styles.stepTitleActive,
+                  step.active && styles.stepTitleCurrent,
                 ]}
               >
-                {step.label}
+                {step.title}
               </Text>
-              <Text style={styles.stepTime}>{step.time}</Text>
+              {step.time ? <Text style={styles.stepTime}>{step.time}</Text> : null}
             </View>
           </View>
         );
@@ -96,12 +94,40 @@ export const OrderProgressTimeline: React.FC<Props> = ({
 
 const styles = StyleSheet.create({
   container: {
-    paddingVertical: 12,
+    paddingTop: 8,
+    paddingBottom: 4,
+  },
+  terminalBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 14,
+  },
+  terminalTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#B91C1C',
+  },
+  terminalDesc: {
+    fontSize: 12,
+    color: '#7F1D1D',
+    marginTop: 2,
+    lineHeight: 17,
+  },
+  terminalTime: {
+    fontSize: 11,
+    color: '#991B1B',
+    marginTop: 4,
+    fontWeight: '600',
   },
   stepRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    minHeight: 48,
+    minHeight: 42,
   },
   indicatorCol: {
     alignItems: 'center',
@@ -123,14 +149,14 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.success,
   },
   circleCurrent: {
-    borderColor: COLORS.success,
-    backgroundColor: '#FFFFFF',
+    borderColor: COLORS.primary,
+    backgroundColor: '#FEF2F2',
   },
   currentDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: COLORS.success,
+    backgroundColor: COLORS.primary,
   },
   pendingDot: {
     width: 6,
@@ -141,8 +167,8 @@ const styles = StyleSheet.create({
   verticalLine: {
     width: 2,
     flex: 1,
-    marginTop: 2,
-    marginBottom: 2,
+    minHeight: 22,
+    marginVertical: 2,
   },
   linePassed: {
     backgroundColor: COLORS.success,
@@ -151,21 +177,24 @@ const styles = StyleSheet.create({
     backgroundColor: '#E5E7EB',
   },
   textCol: {
-    marginLeft: 12,
-    paddingTop: 1,
     flex: 1,
+    paddingLeft: 10,
+    paddingBottom: 12,
   },
   stepTitle: {
-    fontSize: 14,
-    fontWeight: '500',
-    color: COLORS.textMuted,
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#9CA3AF',
   },
   stepTitleActive: {
     color: COLORS.textPrimary,
     fontWeight: '700',
   },
+  stepTitleCurrent: {
+    color: COLORS.primary,
+  },
   stepTime: {
-    fontSize: 12,
+    fontSize: 11,
     color: COLORS.textMuted,
     marginTop: 2,
   },

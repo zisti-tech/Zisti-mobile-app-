@@ -1,12 +1,23 @@
 import React from 'react';
-import { Tabs } from 'expo-router';
+import { Redirect, Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS } from '@zisti/shared';
+import { usePartnerAuthStore } from '../../store/partnerAuthStore';
+import { canPartnerGoOnDuty } from '../../utils/partnerAuthValidation';
 
 export default function DeliveryTabLayout() {
   const insets = useSafeAreaInsets();
   const bottomInset = Math.max(insets.bottom, 8);
+  const { isAuthenticated, isGuest, partner } = usePartnerAuthStore();
+
+  if ((!isAuthenticated && !(__DEV__ && isGuest)) || !partner) {
+    return <Redirect href="/" />;
+  }
+
+  if (!canPartnerGoOnDuty(partner.accountStatus)) {
+    return <Redirect href="/(auth)/approval-status" />;
+  }
 
   return (
     <Tabs

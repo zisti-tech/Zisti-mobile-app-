@@ -2,7 +2,7 @@
   "expo": {
     "name": "Zisti Delivery Partner",
     "slug": "zisti-delivery",
-    "owner": "sujith22",
+    "owner": "sujith22s-team",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -17,7 +17,11 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.zisti.delivery",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "Zisti Delivery Partner uses your location to route deliveries and share live tracking with customers."
+        "NSLocationWhenInUseUsageDescription": "Zisti Delivery Partner uses your location to route deliveries and share live tracking with customers.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Zisti Delivery Partner uses background location only during active deliveries to keep route tracking accurate when the app is in the background.",
+        "UIBackgroundModes": [
+          "location"
+        ]
       }
     },
     "android": {
@@ -28,7 +32,10 @@
       "package": "com.zisti.delivery",
       "permissions": [
         "ACCESS_COARSE_LOCATION",
-        "ACCESS_FINE_LOCATION"
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION"
       ]
     },
     "plugins": [
@@ -36,9 +43,14 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Zisti Delivery Partner requires location to provide navigation and order tracking."
+          "locationWhenInUsePermission": "Zisti Delivery Partner requires location to provide navigation and order tracking.",
+          "locationAlwaysAndWhenInUsePermission": "Zisti Delivery Partner uses background location only while you have an active delivery.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isIosBackgroundLocationEnabled": true
         }
-      ]
+      ],
+      "expo-secure-store",
+      "expo-notifications"
     ],
     "experiments": {
       "typedRoutes": true

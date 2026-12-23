@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   View,
   Text,
   TextInput,
@@ -16,63 +17,171 @@ import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { COLORS } from '@zisti/shared';
 import { useAuthStore } from '../../store/authStore';
+import { isSocialAuthConfigured } from '../../services/authService';
+import {
+  getCooldownRemainingSeconds,
+  isValidEmail,
+  normalizeIndianMobile,
+  sanitizePhoneDigits,
+} from '../../utils/authValidation';
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { loginWithCredentials, sendOtp, isLoading } = useAuthStore();
+  const {
+    loginWithCredentials,
+    sendOtp,
+    loginAsGuest,
+    clearAuthError,
+    otpSession,
+    isLoading,
+  } = useAuthStore();
 
   const [authMode, setAuthMode] = useState<'PHONE' | 'EMAIL'>('PHONE');
-  const [phoneNumber, setPhoneNumber] = useState('9876543210');
-  const [email, setEmail] = useState('rahul@gmail.com');
-  const [password, setPassword] = useState('password123');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [focusedField, setFocusedField] = useState<'PHONE' | 'EMAIL' | 'PASSWORD' | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [canRetry, setCanRetry] = useState(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState(() =>
+    getCooldownRemainingSeconds(otpSession.cooldownUntil)
+  );
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    const syncCooldown = () => {
+      setCooldownSeconds(getCooldownRemainingSeconds(otpSession.cooldownUntil));
+    };
+    syncCooldown();
+    if (!otpSession.cooldownUntil) return;
+    const interval = setInterval(syncCooldown, 1000);
+    return () => clearInterval(interval);
+  }, [otpSession.cooldownUntil]);
+
+  const handlePhoneChange = (text: string) => {
+    setFormError(null);
+    setCanRetry(false);
+    clearAuthError();
+    setPhoneNumber(sanitizePhoneDigits(text));
+  };
 
   const handlePhoneSubmit = async () => {
-    if (phoneNumber.trim().length < 10) {
-      Alert.alert('Invalid Number', 'Please enter a valid 10-digit mobile number.');
+    if (isLoading || submittingRef.current) return;
+
+    const fullPhone = normalizeIndianMobile(phoneNumber);
+    if (!fullPhone) {
+      const msg = 'Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.';
+      setFormError(msg);
+      setCanRetry(false);
+      Alert.alert('Invalid Mobile Number', msg);
       return;
     }
 
-    const fullPhone = `+91 ${phoneNumber.trim()}`;
-    await sendOtp(fullPhone);
-    router.push({
-      pathname: '/(auth)/otp',
-      params: { phone: fullPhone, mode: 'login' },
-    });
+    if (otpSession.phone === fullPhone && cooldownSeconds > 0) {
+      const msg = `OTP already sent. Please wait ${cooldownSeconds}s before requesting another code.`;
+      setFormError(msg);
+      setCanRetry(false);
+      Alert.alert('Please Wait', msg, [
+        {
+          text: 'Enter Existing OTP',
+          onPress: () =>
+            router.push({ pathname: '/(auth)/otp', params: { phone: fullPhone, mode: 'login' } }),
+        },
+        { text: 'OK', style: 'cancel' },
+      ]);
+      return;
+    }
+
+    submittingRef.current = true;
+    setFormError(null);
+    setCanRetry(false);
+    try {
+      const res = await sendOtp(fullPhone);
+      if (res.ok) {
+        router.push({
+          pathname: '/(auth)/otp',
+          params: { phone: fullPhone, mode: 'login' },
+        });
+        return;
+      }
+
+      const msg = res.message || 'Unable to send verification code. Please try again.';
+      setFormError(msg);
+      setCanRetry(Boolean(res.retryable));
+      if (res.retryable) {
+        Alert.alert('Connection Issue', msg, [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Retry', onPress: () => { void handlePhoneSubmit(); } },
+        ]);
+      } else {
+        Alert.alert('Cannot Send OTP', msg);
+      }
+    } finally {
+      submittingRef.current = false;
+    }
   };
 
   const handleEmailSubmit = async () => {
-    if (!email.trim() || !email.includes('@')) {
-      Alert.alert('Invalid Email', 'Please enter a valid email address.');
+    if (isLoading || submittingRef.current) return;
+
+    if (!isValidEmail(email)) {
+      const msg = 'Please enter a valid email address.';
+      setFormError(msg);
+      setCanRetry(false);
+      Alert.alert('Invalid Email', msg);
       return;
     }
-    if (password.length < 4) {
-      Alert.alert('Invalid Password', 'Password must be at least 4 characters long.');
+    if (password.length < 6) {
+      const msg = 'Password must be at least 6 characters long.';
+      setFormError(msg);
+      setCanRetry(false);
+      Alert.alert('Invalid Password', msg);
       return;
     }
 
-    const success = await loginWithCredentials(email.trim(), password);
-    if (success) {
-      router.replace('/(tabs)');
-    } else {
-      Alert.alert('Login Failed', 'Invalid credentials. Please try again.');
+    submittingRef.current = true;
+    setFormError(null);
+    setCanRetry(false);
+    try {
+      const res = await loginWithCredentials(email.trim(), password);
+      if (res.ok) {
+        router.replace('/(tabs)');
+        return;
+      }
+      const msg = res.message || 'Invalid credentials. Please try again.';
+      setFormError(msg);
+      setCanRetry(Boolean(res.retryable));
+      if (res.retryable) {
+        Alert.alert('Connection Issue', msg, [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Retry', onPress: () => { void handleEmailSubmit(); } },
+        ]);
+      } else {
+        Alert.alert('Login Failed', msg);
+      }
+    } finally {
+      submittingRef.current = false;
     }
   };
 
-  const handleSocialLogin = async (provider: string) => {
+  const handleSocialLogin = (provider: 'Google' | 'Apple') => {
+    if (isLoading || submittingRef.current) return;
+    if (!isSocialAuthConfigured(provider)) {
+      const msg = `${provider} Sign-In is not configured yet. Please use Mobile OTP or Email login once the Zisti backend is deployed.`;
+      setFormError(msg);
+      Alert.alert(`${provider} Sign-In Unavailable`, msg);
+      return;
+    }
     Alert.alert(
       `${provider} Sign-In`,
-      `Successfully authenticated with ${provider}!`,
-      [
-        {
-          text: 'Continue',
-          onPress: async () => {
-            await loginWithCredentials(`${provider.toLowerCase()}user@gmail.com`, 'social123');
-            router.replace('/(tabs)');
-          },
-        },
-      ]
+      `${provider} OAuth flow requires native provider SDK configuration.`
     );
+  };
+
+  const handleSkipAsGuest = () => {
+    loginAsGuest();
+    router.replace('/(tabs)');
   };
 
   return (
@@ -87,13 +196,14 @@ export default function LoginScreen() {
           <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
             <Ionicons name="arrow-back" size={22} color={COLORS.textPrimary} />
           </TouchableOpacity>
-          <TouchableOpacity onPress={() => router.replace('/(tabs)')}>
+          <TouchableOpacity onPress={handleSkipAsGuest}>
             <Text style={styles.skipText}>Skip</Text>
           </TouchableOpacity>
         </View>
 
         <ScrollView
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.scrollContent}
         >
           {/* Header Branding */}
@@ -110,7 +220,11 @@ export default function LoginScreen() {
           <View style={styles.tabsContainer}>
             <TouchableOpacity
               style={[styles.tab, authMode === 'PHONE' && styles.activeTab]}
-              onPress={() => setAuthMode('PHONE')}
+              onPress={() => {
+                setAuthMode('PHONE');
+                setFormError(null);
+                setCanRetry(false);
+              }}
             >
               <Ionicons
                 name="phone-portrait-outline"
@@ -127,7 +241,11 @@ export default function LoginScreen() {
 
             <TouchableOpacity
               style={[styles.tab, authMode === 'EMAIL' && styles.activeTab]}
-              onPress={() => setAuthMode('EMAIL')}
+              onPress={() => {
+                setAuthMode('EMAIL');
+                setFormError(null);
+                setCanRetry(false);
+              }}
             >
               <Ionicons
                 name="mail-outline"
@@ -153,15 +271,32 @@ export default function LoginScreen() {
                   <Text style={styles.countryCodeText}>+91</Text>
                 </View>
                 <TextInput
-                  style={styles.phoneInput}
+                  style={[styles.phoneInput, focusedField === 'PHONE' && styles.inputFocused]}
                   placeholder="Enter 10-digit mobile number"
                   placeholderTextColor={COLORS.textMuted}
                   keyboardType="phone-pad"
                   maxLength={10}
                   value={phoneNumber}
-                  onChangeText={setPhoneNumber}
+                  onFocus={() => setFocusedField('PHONE')}
+                  onBlur={() => setFocusedField(null)}
+                  onChangeText={handlePhoneChange}
                 />
               </View>
+
+              {formError && authMode === 'PHONE' && (
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorBoxText}>{formError}</Text>
+                  {canRetry && (
+                    <TouchableOpacity
+                      onPress={handlePhoneSubmit}
+                      disabled={isLoading}
+                      style={styles.retryPill}
+                    >
+                      <Text style={styles.retryPillText}>Retry</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
 
               <TouchableOpacity
                 style={[styles.primaryBtn, isLoading && { opacity: 0.7 }]}
@@ -169,16 +304,24 @@ export default function LoginScreen() {
                 activeOpacity={0.9}
                 onPress={handlePhoneSubmit}
               >
-                <Text style={styles.primaryBtnText}>
-                  {isLoading ? 'Sending OTP...' : 'Send OTP ➔'}
-                </Text>
+                <View style={styles.btnContentRow}>
+                  {isLoading && <ActivityIndicator size="small" color="#FFFFFF" style={{ marginRight: 8 }} />}
+                  <Text style={styles.primaryBtnText}>
+                    {isLoading ? 'Sending OTP...' : 'Send OTP ➔'}
+                  </Text>
+                </View>
               </TouchableOpacity>
             </View>
           ) : (
             <View style={styles.formSection}>
               <Text style={styles.inputLabel}>Email Address</Text>
-              <View style={styles.inputContainer}>
-                <Ionicons name="mail-outline" size={18} color={COLORS.textMuted} style={styles.inputIcon} />
+              <View style={[styles.inputContainer, focusedField === 'EMAIL' && styles.inputFocused]}>
+                <Ionicons
+                  name="mail-outline"
+                  size={18}
+                  color={focusedField === 'EMAIL' ? COLORS.primary : COLORS.textMuted}
+                  style={styles.inputIcon}
+                />
                 <TextInput
                   style={styles.textInput}
                   placeholder="name@example.com"
@@ -186,20 +329,37 @@ export default function LoginScreen() {
                   keyboardType="email-address"
                   autoCapitalize="none"
                   value={email}
-                  onChangeText={setEmail}
+                  onFocus={() => setFocusedField('EMAIL')}
+                  onBlur={() => setFocusedField(null)}
+                  onChangeText={(v) => {
+                    setFormError(null);
+                    setCanRetry(false);
+                    setEmail(v);
+                  }}
                 />
               </View>
 
               <Text style={[styles.inputLabel, { marginTop: 14 }]}>Password</Text>
-              <View style={styles.inputContainer}>
-                <Ionicons name="lock-closed-outline" size={18} color={COLORS.textMuted} style={styles.inputIcon} />
+              <View style={[styles.inputContainer, focusedField === 'PASSWORD' && styles.inputFocused]}>
+                <Ionicons
+                  name="lock-closed-outline"
+                  size={18}
+                  color={focusedField === 'PASSWORD' ? COLORS.primary : COLORS.textMuted}
+                  style={styles.inputIcon}
+                />
                 <TextInput
                   style={styles.textInput}
                   placeholder="Enter your password"
                   placeholderTextColor={COLORS.textMuted}
                   secureTextEntry={!showPassword}
                   value={password}
-                  onChangeText={setPassword}
+                  onFocus={() => setFocusedField('PASSWORD')}
+                  onBlur={() => setFocusedField(null)}
+                  onChangeText={(v) => {
+                    setFormError(null);
+                    setCanRetry(false);
+                    setPassword(v);
+                  }}
                 />
                 <TouchableOpacity onPress={() => setShowPassword(!showPassword)} style={styles.eyeBtn}>
                   <Ionicons
@@ -209,6 +369,21 @@ export default function LoginScreen() {
                   />
                 </TouchableOpacity>
               </View>
+
+              {formError && authMode === 'EMAIL' && (
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorBoxText}>{formError}</Text>
+                  {canRetry && (
+                    <TouchableOpacity
+                      onPress={handleEmailSubmit}
+                      disabled={isLoading}
+                      style={styles.retryPill}
+                    >
+                      <Text style={styles.retryPillText}>Retry</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
 
               <TouchableOpacity
                 style={styles.forgotBtn}
@@ -223,9 +398,12 @@ export default function LoginScreen() {
                 activeOpacity={0.9}
                 onPress={handleEmailSubmit}
               >
-                <Text style={styles.primaryBtnText}>
-                  {isLoading ? 'Logging In...' : 'Log In'}
-                </Text>
+                <View style={styles.btnContentRow}>
+                  {isLoading && <ActivityIndicator size="small" color="#FFFFFF" style={{ marginRight: 8 }} />}
+                  <Text style={styles.primaryBtnText}>
+                    {isLoading ? 'Logging In...' : 'Log In'}
+                  </Text>
+                </View>
               </TouchableOpacity>
             </View>
           )}
@@ -240,7 +418,10 @@ export default function LoginScreen() {
           {/* Social Sign-In Buttons */}
           <View style={styles.socialRow}>
             <TouchableOpacity
-              style={styles.socialBtn}
+              style={[
+                styles.socialBtn,
+                !isSocialAuthConfigured('Google') && styles.socialBtnUnconfigured,
+              ]}
               activeOpacity={0.8}
               onPress={() => handleSocialLogin('Google')}
             >
@@ -249,7 +430,10 @@ export default function LoginScreen() {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.socialBtn}
+              style={[
+                styles.socialBtn,
+                !isSocialAuthConfigured('Apple') && styles.socialBtnUnconfigured,
+              ]}
               activeOpacity={0.8}
               onPress={() => handleSocialLogin('Apple')}
             >
@@ -257,6 +441,12 @@ export default function LoginScreen() {
               <Text style={styles.socialBtnText}>Apple</Text>
             </TouchableOpacity>
           </View>
+
+          {(!isSocialAuthConfigured('Google') || !isSocialAuthConfigured('Apple')) && (
+            <Text style={styles.socialUnavailableNote}>
+              Social sign-in providers are not configured yet.
+            </Text>
+          )}
 
           {/* Bottom Switch to Sign Up */}
           <View style={styles.footerRow}>
@@ -324,7 +514,7 @@ const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: '800',
     color: COLORS.textPrimary,
-    marginTop: 18,
+    marginTop: 12,
   },
   welcomeDesc: {
     fontSize: 13,
@@ -337,7 +527,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#F3F4F6',
     borderRadius: 12,
     padding: 4,
-    marginVertical: 18,
+    marginVertical: 14,
   },
   tab: {
     flex: 1,
@@ -386,6 +576,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 12,
     marginRight: 10,
+    minHeight: 48,
   },
   flagEmoji: {
     fontSize: 18,
@@ -403,7 +594,7 @@ const styles = StyleSheet.create({
     borderColor: '#E5E7EB',
     borderRadius: 12,
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    minHeight: 48,
     fontSize: 15,
     fontWeight: '600',
     color: COLORS.textPrimary,
@@ -416,7 +607,11 @@ const styles = StyleSheet.create({
     borderColor: '#E5E7EB',
     borderRadius: 12,
     paddingHorizontal: 14,
-    paddingVertical: 11,
+    minHeight: 48,
+  },
+  inputFocused: {
+    borderColor: COLORS.primary,
+    backgroundColor: '#FFFFFF',
   },
   inputIcon: {
     marginRight: 10,
@@ -441,19 +636,56 @@ const styles = StyleSheet.create({
   },
   primaryBtn: {
     backgroundColor: COLORS.primary,
-    paddingVertical: 14,
-    borderRadius: 14,
+    minHeight: 50,
+    borderRadius: 12,
     alignItems: 'center',
+    justifyContent: 'center',
     shadowColor: COLORS.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    elevation: 4,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.2,
+    shadowRadius: 6,
+    elevation: 3,
   },
   primaryBtnText: {
     color: '#FFFFFF',
     fontSize: 16,
     fontWeight: '800',
+  },
+  btnContentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 12,
+    marginBottom: 4,
+    gap: 8,
+  },
+  errorBoxText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#B91C1C',
+  },
+  retryPill: {
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  retryPillText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
   dividerRow: {
     flexDirection: 'row',
@@ -475,7 +707,7 @@ const styles = StyleSheet.create({
   socialRow: {
     flexDirection: 'row',
     gap: 12,
-    marginBottom: 24,
+    marginBottom: 8,
   },
   socialBtn: {
     flex: 1,
@@ -489,10 +721,20 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     gap: 8,
   },
+  socialBtnUnconfigured: {
+    opacity: 0.6,
+    backgroundColor: '#F9FAFB',
+  },
   socialBtnText: {
     fontSize: 14,
     fontWeight: '700',
     color: COLORS.textPrimary,
+  },
+  socialUnavailableNote: {
+    textAlign: 'center',
+    fontSize: 11.5,
+    color: COLORS.textMuted,
+    marginBottom: 16,
   },
   footerRow: {
     flexDirection: 'row',

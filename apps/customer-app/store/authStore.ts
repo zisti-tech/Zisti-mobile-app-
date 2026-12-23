@@ -1,41 +1,81 @@
 import { create } from 'zustand';
-import { CustomerUser } from '@zisti/shared';
+import {
+  AuthActionResult,
+  OtpSessionState,
+  canRequestOtp,
+  createEmptyOtpSession,
+  isValidEmail,
+  isValidOtpCode,
+  normalizeIndianMobile,
+  startOtpSession,
+} from '../utils/authValidation';
+import { authService } from '../services/authService';
+import {
+  clearAuthSession,
+  loadAuthSession,
+  saveAuthSession,
+} from '../services/sessionStorage';
+
+export interface CustomerUser {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  avatarUrl?: string;
+  gender?: string;
+  dob?: string;
+  isGuest?: boolean;
+}
 
 interface AuthState {
   user: CustomerUser | null;
+  accessToken: string | null;
+  refreshToken: string | null;
   isAuthenticated: boolean;
+  isSessionRestored: boolean;
   isLoading: boolean;
+  authError: string | null;
   tempPhone: string;
   tempName: string;
   tempEmail: string;
+  otpSession: OtpSessionState;
 
   // Actions
+  clearAuthError: () => void;
   setTempAuthData: (data: { phone?: string; name?: string; email?: string }) => void;
-  loginWithCredentials: (identifier: string, password: string) => Promise<boolean>;
-  sendOtp: (phone: string, name?: string, email?: string) => Promise<boolean>;
-  verifyOtp: (otp: string) => Promise<boolean>;
-  signup: (name: string, email: string, phone: string, password: string) => Promise<boolean>;
+  restoreSession: () => Promise<void>;
+  refreshSession: () => Promise<AuthActionResult>;
+  fetchProfile: () => Promise<AuthActionResult>;
+  loginWithCredentials: (identifier: string, password: string) => Promise<AuthActionResult>;
+  sendOtp: (phone: string, name?: string, email?: string) => Promise<AuthActionResult>;
+  verifyOtp: (otp: string) => Promise<AuthActionResult>;
+  signup: (
+    name: string,
+    email: string,
+    phone: string,
+    password: string
+  ) => Promise<AuthActionResult>;
+  requestPasswordRecovery: (identifier: string) => Promise<AuthActionResult>;
+  resetPassword: (tokenOrOtp: string, newPassword: string) => Promise<AuthActionResult>;
   loginAsGuest: () => void;
   logout: () => void;
-  updateProfile: (updates: Partial<CustomerUser>) => void;
+  updateProfile: (updates: Partial<CustomerUser>) => boolean;
 }
 
-const DEFAULT_USER: CustomerUser = {
-  id: 'cust-101',
-  name: 'Rahul Sharma',
-  email: 'rahul@gmail.com',
-  phone: '+91 98765 43210',
-  avatarUrl: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&q=80',
-  isGuest: false,
-};
-
 export const useAuthStore = create<AuthState>((set, get) => ({
-  user: DEFAULT_USER,
-  isAuthenticated: true,
+  user: null,
+  accessToken: null,
+  refreshToken: null,
+  isAuthenticated: false,
+  isSessionRestored: false,
   isLoading: false,
-  tempPhone: '+91 98765 43210',
-  tempName: 'Rahul Sharma',
-  tempEmail: 'rahul@gmail.com',
+  authError: null,
+  tempPhone: '',
+  tempName: '',
+  tempEmail: '',
+  otpSession: createEmptyOtpSession(),
+
+  clearAuthError: () => set({ authError: null }),
 
   setTempAuthData: (data) => {
     set((state) => ({
@@ -45,105 +85,491 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }));
   },
 
-  loginWithCredentials: async (identifier, password) => {
-    set({ isLoading: true });
-    // Simulate API call latency
-    await new Promise((res) => setTimeout(res, 600));
-
-    // Basic validation
-    if (identifier.trim().length > 0 && password.length >= 4) {
-      const isEmail = identifier.includes('@');
-      const loggedUser: CustomerUser = {
-        id: `cust-${Date.now()}`,
-        name: isEmail ? identifier.split('@')[0] : 'Customer',
-        email: isEmail ? identifier : 'user@zisti.com',
-        phone: !isEmail ? identifier : '+91 98765 43210',
-        avatarUrl: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&q=80',
-        isGuest: false,
-      };
-      set({ user: loggedUser, isAuthenticated: true, isLoading: false });
-      return true;
+  restoreSession: async () => {
+    try {
+      const stored = await loadAuthSession();
+      if (!stored) {
+        set({
+          user: null,
+          accessToken: null,
+          refreshToken: null,
+          isAuthenticated: false,
+          isSessionRestored: true,
+        });
+        return;
+      }
+      set({
+        user: { ...stored.user, isGuest: false },
+        accessToken: stored.accessToken,
+        refreshToken: stored.refreshToken ?? null,
+        isAuthenticated: true,
+        isSessionRestored: true,
+        authError: null,
+      });
+    } catch {
+      set({
+        user: null,
+        accessToken: null,
+        refreshToken: null,
+        isAuthenticated: false,
+        isSessionRestored: true,
+      });
     }
-    set({ isLoading: false });
-    return false;
+  },
+
+  refreshSession: async () => {
+    const currentRefresh = get().refreshToken;
+    if (!currentRefresh) {
+      await clearAuthSession();
+      set({
+        user: null,
+        accessToken: null,
+        refreshToken: null,
+        isAuthenticated: false,
+      });
+      return {
+        ok: false,
+        errorCode: 'SERVICE_UNAVAILABLE',
+        message: 'Your session has expired. Please sign in again.',
+      };
+    }
+
+    const res = await authService.refreshAuthSession({ refreshToken: currentRefresh });
+    if (!res.ok) {
+      await clearAuthSession();
+      set({
+        user: null,
+        accessToken: null,
+        refreshToken: null,
+        isAuthenticated: false,
+        authError: res.message,
+      });
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: res.message,
+        retryable: res.retryable,
+      };
+    }
+
+    const nextUser: CustomerUser = { ...res.data.user, isGuest: false };
+    await saveAuthSession({
+      accessToken: res.data.accessToken,
+      refreshToken: res.data.refreshToken ?? currentRefresh,
+      expiresAt: res.data.expiresAt,
+      user: nextUser,
+    });
+    set({
+      user: nextUser,
+      accessToken: res.data.accessToken,
+      refreshToken: res.data.refreshToken ?? currentRefresh,
+      isAuthenticated: true,
+      authError: null,
+    });
+    return { ok: true };
+  },
+
+  fetchProfile: async () => {
+    const token = get().accessToken;
+    if (!token || !get().isAuthenticated || get().user?.isGuest) {
+      return {
+        ok: false,
+        errorCode: 'SERVICE_UNAVAILABLE',
+        message: 'Authentication required.',
+      };
+    }
+
+    const res = await authService.fetchAuthenticatedProfile({ accessToken: token });
+    if (!res.ok) {
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: res.message,
+        retryable: res.retryable,
+      };
+    }
+
+    const nextUser: CustomerUser = { ...res.data.user, isGuest: false };
+    set({ user: nextUser });
+    return { ok: true };
+  },
+
+  loginWithCredentials: async (identifier, password) => {
+    if (get().isLoading) {
+      return {
+        ok: false,
+        errorCode: 'REQUEST_IN_PROGRESS',
+        message: 'Sign-in is already in progress.',
+      };
+    }
+
+    const trimmedIdentifier = identifier.trim();
+    if (
+      !trimmedIdentifier ||
+      (!trimmedIdentifier.includes('@') && !normalizeIndianMobile(trimmedIdentifier))
+    ) {
+      const msg = 'Please enter a valid email address or 10-digit Indian mobile number.';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'INVALID_EMAIL', message: msg };
+    }
+    if (trimmedIdentifier.includes('@') && !isValidEmail(trimmedIdentifier)) {
+      const msg = 'Please enter a valid email address.';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'INVALID_EMAIL', message: msg };
+    }
+    if (password.length < 6) {
+      const msg = 'Password must be at least 6 characters long.';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'INVALID_PASSWORD', message: msg };
+    }
+
+    set({ isLoading: true, authError: null });
+
+    const res = await authService.loginCustomer({
+      identifier: trimmedIdentifier,
+      password,
+    });
+
+    if (!res.ok) {
+      set({ isLoading: false, authError: res.message });
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: res.message,
+        retryable: res.retryable,
+      };
+    }
+
+    const loggedUser: CustomerUser = {
+      ...res.data.user,
+      isGuest: false,
+    };
+
+    await saveAuthSession({
+      accessToken: res.data.accessToken,
+      refreshToken: res.data.refreshToken,
+      expiresAt: res.data.expiresAt,
+      user: loggedUser,
+    });
+
+    set({
+      user: loggedUser,
+      accessToken: res.data.accessToken,
+      refreshToken: res.data.refreshToken ?? null,
+      isAuthenticated: true,
+      isLoading: false,
+      authError: null,
+    });
+    return { ok: true };
   },
 
   sendOtp: async (phone, name = '', email = '') => {
-    set({ isLoading: true });
-    await new Promise((res) => setTimeout(res, 500));
+    if (get().isLoading) {
+      return {
+        ok: false,
+        errorCode: 'REQUEST_IN_PROGRESS',
+        message: 'OTP request is already in progress.',
+      };
+    }
+
+    const normalizedPhone = normalizeIndianMobile(phone);
+    if (!normalizedPhone) {
+      const msg =
+        'Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9).';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'INVALID_PHONE', message: msg };
+    }
+
+    const now = Date.now();
+    const cooldownCheck = canRequestOtp(get().otpSession, normalizedPhone, now);
+    if (!cooldownCheck.allowed) {
+      set({ authError: cooldownCheck.message });
+      return {
+        ok: false,
+        errorCode: 'COOLDOWN_ACTIVE',
+        cooldownRemainingSeconds: cooldownCheck.cooldownRemainingSeconds,
+        message: cooldownCheck.message,
+      };
+    }
+
+    set({ isLoading: true, authError: null });
+
+    const res = await authService.requestOtp({ phone: normalizedPhone });
+    if (!res.ok) {
+      set({ isLoading: false, authError: res.message });
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: res.message,
+        retryable: res.retryable,
+        cooldownRemainingSeconds: res.cooldownRemainingSeconds,
+      };
+    }
+
+    const nextSession = startOtpSession(normalizedPhone, Date.now());
     set({
-      tempPhone: phone,
+      tempPhone: normalizedPhone,
       tempName: name || get().tempName,
       tempEmail: email || get().tempEmail,
+      otpSession: nextSession,
       isLoading: false,
+      authError: null,
     });
-    return true;
+    return { ok: true };
   },
 
   verifyOtp: async (otp) => {
-    set({ isLoading: true });
-    await new Promise((res) => setTimeout(res, 600));
-
-    // Standard demo OTP is 4821 or any 4 digits entered
-    if (otp === '4821' || otp.length === 4) {
-      const { tempPhone, tempName, tempEmail } = get();
-      const verifiedUser: CustomerUser = {
-        id: `cust-${Date.now()}`,
-        name: tempName || 'Rahul Sharma',
-        email: tempEmail || 'rahul@gmail.com',
-        phone: tempPhone || '+91 98765 43210',
-        avatarUrl: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&q=80',
-        isGuest: false,
+    if (get().isLoading) {
+      return {
+        ok: false,
+        errorCode: 'REQUEST_IN_PROGRESS',
+        message: 'Verification is already in progress.',
       };
-      set({ user: verifiedUser, isAuthenticated: true, isLoading: false });
-      return true;
     }
 
-    set({ isLoading: false });
-    return false;
+    const cleanedOtp = otp.trim();
+    if (!isValidOtpCode(cleanedOtp)) {
+      const msg = 'Please enter all 4 numeric digits of your verification code.';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'INVALID_OTP_FORMAT', message: msg };
+    }
+
+    const currentSession = get().otpSession;
+    const now = Date.now();
+    if (currentSession.expiresAt && now >= currentSession.expiresAt) {
+      const msg = 'This OTP has expired. Please request a new verification code.';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'OTP_EXPIRED', message: msg };
+    }
+    if (currentSession.attempts >= currentSession.maxAttempts) {
+      const msg = 'Maximum verification attempts reached. Please request a new OTP.';
+      set({ authError: msg });
+      return {
+        ok: false,
+        errorCode: 'MAX_ATTEMPTS_EXCEEDED',
+        remainingAttempts: 0,
+        message: msg,
+      };
+    }
+
+    set({ isLoading: true, authError: null });
+
+    const { tempPhone } = get();
+    const res = await authService.verifyOtpCode({
+      phone: tempPhone,
+      otp: cleanedOtp,
+    });
+
+    if (!res.ok || res.data.verified === false || !res.data.user) {
+      const nextAttempts = currentSession.attempts + 1;
+      const errMsg = res.ok
+        ? 'The verification code entered is incorrect.'
+        : res.message;
+      const errCode = res.ok ? 'INVALID_OTP' : res.errorCode;
+      set({
+        otpSession: { ...currentSession, attempts: nextAttempts },
+        isLoading: false,
+        authError: errMsg,
+      });
+      return {
+        ok: false,
+        errorCode: errCode,
+        message: errMsg,
+        retryable: res.ok ? false : res.retryable,
+        remainingAttempts: Math.max(0, currentSession.maxAttempts - nextAttempts),
+      };
+    }
+
+    const verifiedUser: CustomerUser = {
+      ...res.data.user,
+      isGuest: false,
+    };
+
+    await saveAuthSession({
+      accessToken: res.data.accessToken,
+      refreshToken: res.data.refreshToken,
+      expiresAt: res.data.expiresAt,
+      user: verifiedUser,
+    });
+
+    set({
+      user: verifiedUser,
+      accessToken: res.data.accessToken,
+      refreshToken: res.data.refreshToken ?? null,
+      isAuthenticated: true,
+      isLoading: false,
+      authError: null,
+      otpSession: createEmptyOtpSession(),
+    });
+    return { ok: true };
   },
 
   signup: async (name, email, phone, password) => {
-    set({ isLoading: true });
-    await new Promise((res) => setTimeout(res, 600));
-
-    if (name.trim() && email.trim() && phone.trim() && password.length >= 4) {
-      set({
-        tempName: name,
-        tempEmail: email,
-        tempPhone: phone,
-        isLoading: false,
-      });
-      return true;
+    if (get().isLoading) {
+      return {
+        ok: false,
+        errorCode: 'REQUEST_IN_PROGRESS',
+        message: 'Sign-up is already in progress.',
+      };
     }
-    set({ isLoading: false });
-    return false;
+
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim();
+    const normalizedPhone = normalizeIndianMobile(phone);
+
+    if (trimmedName.length < 2) {
+      const msg = 'Please enter your full name.';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'INVALID_PASSWORD', message: msg };
+    }
+    if (!normalizedPhone) {
+      const msg =
+        'Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9).';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'INVALID_PHONE', message: msg };
+    }
+    if (!isValidEmail(trimmedEmail)) {
+      const msg = 'Please enter a valid email address.';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'INVALID_EMAIL', message: msg };
+    }
+    if (password.length < 6) {
+      const msg = 'Password must be at least 6 characters long.';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'INVALID_PASSWORD', message: msg };
+    }
+
+    set({ isLoading: true, authError: null });
+
+    const res = await authService.registerCustomer({
+      name: trimmedName,
+      email: trimmedEmail,
+      phone: normalizedPhone,
+      password,
+    });
+
+    if (!res.ok) {
+      set({ isLoading: false, authError: res.message });
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: res.message,
+        retryable: res.retryable,
+      };
+    }
+
+    set({
+      tempName: trimmedName,
+      tempEmail: trimmedEmail,
+      tempPhone: normalizedPhone,
+      isLoading: false,
+      authError: null,
+    });
+    return { ok: true };
+  },
+
+  requestPasswordRecovery: async (identifier) => {
+    const trimmed = identifier.trim();
+    if (!trimmed || (!trimmed.includes('@') && !normalizeIndianMobile(trimmed))) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_EMAIL',
+        message: 'Please enter a valid email address or 10-digit Indian mobile number.',
+      };
+    }
+    if (trimmed.includes('@') && !isValidEmail(trimmed)) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_EMAIL',
+        message: 'Please enter a valid email address.',
+      };
+    }
+
+    set({ isLoading: true, authError: null });
+    const res = await authService.requestPasswordRecovery({ identifier: trimmed });
+    set({ isLoading: false, authError: res.ok ? null : res.message });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: res.message,
+        retryable: res.retryable,
+      };
+    }
+    return { ok: true, message: res.message };
+  },
+
+  resetPassword: async (tokenOrOtp, newPassword) => {
+    if (!tokenOrOtp.trim() || newPassword.length < 6) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_PASSWORD',
+        message: 'Please enter a valid reset code and a password of at least 6 characters.',
+      };
+    }
+
+    set({ isLoading: true, authError: null });
+    const res = await authService.resetPassword({
+      tokenOrOtp: tokenOrOtp.trim(),
+      newPassword,
+    });
+    set({ isLoading: false, authError: res.ok ? null : res.message });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: res.message,
+        retryable: res.retryable,
+      };
+    }
+    return { ok: true, message: res.message };
   },
 
   loginAsGuest: () => {
+    void clearAuthSession();
     set({
       user: {
         id: 'guest',
         name: 'Guest User',
-        email: 'guest@zisti.com',
+        email: '',
         phone: '',
         isGuest: true,
       },
+      accessToken: null,
+      refreshToken: null,
       isAuthenticated: false,
+      authError: null,
+      otpSession: createEmptyOtpSession(),
     });
   },
 
   logout: () => {
+    const token = get().accessToken;
+    if (token) {
+      void authService.logoutSession({ accessToken: token });
+    }
+    void clearAuthSession();
     set({
       user: null,
+      accessToken: null,
+      refreshToken: null,
       isAuthenticated: false,
+      authError: null,
+      tempPhone: '',
+      tempName: '',
+      tempEmail: '',
+      otpSession: createEmptyOtpSession(),
     });
   },
 
   updateProfile: (updates) => {
-    const { user } = get();
-    if (user) {
-      set({ user: { ...user, ...updates } });
+    const { user, isAuthenticated } = get();
+    if (!user || !isAuthenticated || user.isGuest) {
+      return false;
     }
+    set({ user: { ...user, ...updates } });
+    return true;
   },
 }));

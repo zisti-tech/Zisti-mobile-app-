@@ -1,126 +1,185 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  View,
-  Text,
+  RefreshControl,
   ScrollView,
-  TouchableOpacity,
   StyleSheet,
-  Alert,
+  Text,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, formatINR } from '@zisti/shared';
 import { useDeliveryStore } from '../../store/deliveryStore';
-
-type PeriodType = 'Today' | 'Week' | 'Month';
+import { usePartnerAuthStore } from '../../store/partnerAuthStore';
+import {
+  getEarningsApiBaseUrl,
+  partnerEarningsService,
+} from '../../services/partnerEarningsService';
+import { DELIVERY_THEME } from '../../utils/deliveryUiHelpers';
+import {
+  EarningsPeriod,
+  RemoteEarningsPayload,
+  buildEarningsViewModel,
+} from '../../utils/earningsHelpers';
+import { EarningsPeriodSelector } from '../../components/EarningsPeriodSelector';
+import { EarningsSummaryCard } from '../../components/EarningsSummaryCard';
+import { EarningsBreakdownCard } from '../../components/EarningsBreakdownCard';
+import { EarningsChart } from '../../components/EarningsChart';
+import { EarningsTransactionItem } from '../../components/EarningsTransactionItem';
+import { PayoutStatusCard } from '../../components/PayoutStatusCard';
+import { BankAccountCard } from '../../components/BankAccountCard';
 
 export default function EarningsScreen() {
-  const [period, setPeriod] = useState<PeriodType>('Today');
+  const [period, setPeriod] = useState<EarningsPeriod>('TODAY');
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [remoteData, setRemoteData] = useState<RemoteEarningsPayload | null>(null);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+
   const { profile, earningsHistory } = useDeliveryStore();
+  const { accessToken, isAuthenticated } = usePartnerAuthStore();
+  const backendConfigured = Boolean(getEarningsApiBaseUrl());
 
-  const totalEarnings =
-    period === 'Today'
-      ? profile.totalEarningsToday
-      : period === 'Week'
-      ? profile.totalEarningsToday * 6.5
-      : profile.totalEarningsToday * 26;
+  const loadRemoteEarnings = useCallback(async () => {
+    if (!backendConfigured || !isAuthenticated || !accessToken) {
+      setRemoteData(null);
+      setRemoteError(null);
+      return;
+    }
+    setIsRefreshing(true);
+    try {
+      const res = await partnerEarningsService.fetchEarningsDashboard({
+        accessToken,
+        period,
+      });
+      if (res.ok) {
+        setRemoteData(res.data);
+        setRemoteError(null);
+      } else {
+        setRemoteData(null);
+        setRemoteError(res.message);
+      }
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [backendConfigured, isAuthenticated, accessToken, period]);
 
-  const totalDeliveries =
-    period === 'Today'
-      ? profile.totalDeliveriesToday
-      : period === 'Week'
-      ? profile.totalDeliveriesToday * 6
-      : profile.totalDeliveriesToday * 24;
+  useEffect(() => {
+    void loadRemoteEarnings();
+  }, [loadRemoteEarnings]);
 
-  const avgPerDelivery =
-    totalDeliveries > 0 ? Math.round(totalEarnings / totalDeliveries) : 0;
+  const viewModel = useMemo(
+    () =>
+      buildEarningsViewModel({
+        period,
+        profile,
+        history: earningsHistory,
+        isDevMode: __DEV__,
+        backendConfigured,
+        remoteData,
+      }),
+    [period, profile, earningsHistory, backendConfigured, remoteData],
+  );
+
+  const handleRefresh = useCallback(() => {
+    void loadRemoteEarnings();
+  }, [loadRemoteEarnings]);
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
+      <StatusBar style="dark" />
+
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Earnings</Text>
-        <TouchableOpacity
-          onPress={() => Alert.alert('Bank Account', 'Settlements are credited daily to your linked HDFC Bank A/c ending in 4108.')}
-        >
-          <Ionicons name="card-outline" size={22} color={COLORS.textPrimary} />
-        </TouchableOpacity>
+        <View>
+          <Text style={styles.headerTitle}>Earnings</Text>
+          <Text style={styles.headerSub}>
+            Delivery payments, breakdowns & payouts
+          </Text>
+        </View>
       </View>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
+            tintColor={DELIVERY_THEME.primary}
+            colors={[DELIVERY_THEME.primary]}
+          />
+        }
       >
-        {/* Period Selector Tabs */}
-        <View style={styles.tabContainer}>
-          {(['Today', 'Week', 'Month'] as const).map((p) => (
-            <TouchableOpacity
-              key={p}
-              style={[styles.tabBtn, period === p && styles.tabBtnActive]}
-              onPress={() => setPeriod(p)}
-            >
-              <Text
-                style={[styles.tabBtnText, period === p && styles.tabBtnTextActive]}
-              >
-                {p}
+        {/* 1. Period Filter */}
+        <EarningsPeriodSelector
+          selectedPeriod={period}
+          onSelectPeriod={setPeriod}
+        />
+
+        {/* 2. Earnings Summary Card */}
+        <EarningsSummaryCard
+          dateRangeLabel={viewModel.dateRangeLabel}
+          availability={viewModel.availability}
+          unavailableReason={remoteError || viewModel.unavailableReason}
+          totalEarnings={viewModel.totalEarnings}
+          completedDeliveries={viewModel.completedDeliveries}
+          previousPeriodDelta={viewModel.previousPeriodDelta}
+          isLoading={isRefreshing}
+          onRetry={handleRefresh}
+        />
+
+        {/* 3. Earnings Breakdown */}
+        <EarningsBreakdownCard breakdown={viewModel.breakdown} />
+
+        {/* 4. Weekly Earnings Chart */}
+        <EarningsChart points={viewModel.chartPoints} />
+
+        {/* 5. Delivery-wise Earnings History */}
+        <View style={styles.sectionBlock}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Delivery-wise History</Text>
+            {viewModel.transactions.length > 0 ? (
+              <Text style={styles.sectionCount}>
+                {viewModel.transactions.length}{' '}
+                {viewModel.transactions.length === 1 ? 'trip' : 'trips'}
               </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        {/* Hero Earnings Card */}
-        <View style={styles.heroEarningsCard}>
-          <Text style={styles.heroSubtitle}>
-            {period === 'Today' ? "Today's Earnings" : `${period}ly Total Earnings`}
-          </Text>
-          <Text style={styles.heroAmount}>{formatINR(totalEarnings)}</Text>
-
-          <View style={styles.heroDivider} />
-
-          <View style={styles.heroStatsRow}>
-            <View style={styles.heroStatCol}>
-              <Text style={styles.heroStatNum}>{totalDeliveries}</Text>
-              <Text style={styles.heroStatDesc}>Deliveries</Text>
-            </View>
-
-            <View style={styles.heroVDivider} />
-
-            <View style={styles.heroStatCol}>
-              <Text style={styles.heroStatNum}>{formatINR(avgPerDelivery)}</Text>
-              <Text style={styles.heroStatDesc}>Avg. per delivery</Text>
-            </View>
+            ) : null}
           </View>
-        </View>
 
-        {/* Payout Transfer Notice */}
-        <View style={styles.payoutNoticeCard}>
-          <Ionicons name="checkmark-circle" size={18} color={COLORS.success} />
-          <Text style={styles.payoutNoticeText}>
-            Auto-settlement scheduled at 11:59 PM today to primary bank.
-          </Text>
-        </View>
-
-        {/* Recent Deliveries Header */}
-        <Text style={styles.sectionHeader}>Trip History</Text>
-
-        {/* Deliveries List */}
-        {earningsHistory.map((item, idx) => (
-          <View key={`${item.orderId}-${idx}`} style={styles.historyRow}>
-            <View style={styles.historyLeft}>
-              <View style={styles.receiptIconCircle}>
-                <Ionicons name="receipt-outline" size={16} color={COLORS.primary} />
-              </View>
-              <View>
-                <Text style={styles.historyOrderId}>{item.orderId}</Text>
-                <Text style={styles.historyTime}>{item.time} • {item.pickup}</Text>
-              </View>
+          {viewModel.transactions.length === 0 ? (
+            <View style={styles.emptyHistoryCard}>
+              <Ionicons
+                name="receipt-outline"
+                size={22}
+                color={DELIVERY_THEME.textSecondary}
+              />
+              <Text style={styles.emptyHistoryTitle}>
+                {viewModel.availability === 'UNAVAILABLE'
+                  ? 'Trip earnings unavailable'
+                  : 'No completed trips for this period'}
+              </Text>
+              <Text style={styles.emptyHistorySub}>
+                {viewModel.availability === 'UNAVAILABLE'
+                  ? 'Delivery-wise payment records will sync once the earnings backend is connected.'
+                  : 'Completed delivery payouts will appear here.'}
+              </Text>
             </View>
+          ) : (
+            <View style={styles.transactionsList}>
+              {viewModel.transactions.map((item) => (
+                <EarningsTransactionItem key={item.orderId} item={item} />
+              ))}
+            </View>
+          )}
+        </View>
 
-            <Text style={styles.historyAmount}>+{formatINR(item.amount)}</Text>
-          </View>
-        ))}
+        {/* 6. Payouts & Settlements */}
+        <PayoutStatusCard payout={viewModel.payout} />
 
-        <View style={{ height: 40 }} />
+        {/* 7. Bank Account Details */}
+        <BankAccountCard bankAccount={viewModel.bankAccount} />
+
+        <View style={{ height: 32 }} />
       </ScrollView>
     </SafeAreaView>
   );
@@ -129,171 +188,86 @@ export default function EarningsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F8F9FA',
+    backgroundColor: DELIVERY_THEME.background,
   },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 16,
-    paddingVertical: 14,
-    backgroundColor: '#FFFFFF',
+    paddingTop: 12,
+    paddingBottom: 12,
+    backgroundColor: DELIVERY_THEME.card,
     borderBottomWidth: 1,
-    borderBottomColor: '#EEEEEE',
+    borderBottomColor: DELIVERY_THEME.border,
   },
   headerTitle: {
-    fontSize: 20,
+    fontSize: 22,
+    fontWeight: '900',
+    color: DELIVERY_THEME.textPrimary,
+  },
+  headerSub: {
+    fontSize: 12.5,
+    color: DELIVERY_THEME.textSecondary,
+    marginTop: 2,
+  },
+  devHeaderPill: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  devHeaderPillText: {
+    fontSize: 10,
     fontWeight: '800',
-    color: COLORS.textPrimary,
+    color: '#92400E',
+    letterSpacing: 0.4,
   },
   scrollContent: {
     padding: 16,
-    gap: 16,
+    gap: 14,
   },
-  tabContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#EEEEEE',
-    borderRadius: 10,
-    padding: 3,
+  sectionBlock: {
+    gap: 10,
   },
-  tabBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    alignItems: 'center',
-    borderRadius: 8,
-  },
-  tabBtnActive: {
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-    elevation: 2,
-  },
-  tabBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  tabBtnTextActive: {
-    color: COLORS.textPrimary,
-    fontWeight: '700',
-  },
-  heroEarningsCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 20,
-    alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  heroSubtitle: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.textMuted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  heroAmount: {
-    fontSize: 38,
-    fontWeight: '900',
-    color: COLORS.textPrimary,
-    marginVertical: 8,
-  },
-  heroDivider: {
-    height: 1,
-    width: '100%',
-    backgroundColor: '#F3F4F6',
-    marginVertical: 14,
-  },
-  heroStatsRow: {
-    flexDirection: 'row',
-    width: '100%',
-    justifyContent: 'space-around',
-  },
-  heroStatCol: {
-    alignItems: 'center',
-  },
-  heroStatNum: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: COLORS.textPrimary,
-  },
-  heroStatDesc: {
-    fontSize: 12,
-    color: COLORS.textMuted,
-    marginTop: 2,
-  },
-  heroVDivider: {
-    width: 1,
-    height: 32,
-    backgroundColor: '#F3F4F6',
-  },
-  payoutNoticeCard: {
+  sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F0FDF4',
-    padding: 12,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#DCFCE7',
+    justifyContent: 'space-between',
   },
-  payoutNoticeText: {
-    fontSize: 12.5,
-    color: '#15803D',
-    fontWeight: '600',
-    marginLeft: 8,
-    flex: 1,
-  },
-  sectionHeader: {
+  sectionTitle: {
     fontSize: 16,
     fontWeight: '800',
-    color: COLORS.textPrimary,
-    marginTop: 4,
+    color: DELIVERY_THEME.textPrimary,
   },
-  historyRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    padding: 14,
-    borderRadius: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  historyLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-  },
-  receiptIconCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: COLORS.primaryLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-  },
-  historyOrderId: {
-    fontSize: 14,
+  sectionCount: {
+    fontSize: 12.5,
     fontWeight: '700',
-    color: COLORS.textPrimary,
+    color: DELIVERY_THEME.textSecondary,
   },
-  historyTime: {
-    fontSize: 12,
-    color: COLORS.textMuted,
-    marginTop: 2,
+  transactionsList: {
+    gap: 10,
   },
-  historyAmount: {
-    fontSize: 15,
+  emptyHistoryCard: {
+    backgroundColor: DELIVERY_THEME.card,
+    borderRadius: 18,
+    padding: 22,
+    borderWidth: 1,
+    borderColor: DELIVERY_THEME.border,
+    alignItems: 'center',
+    gap: 6,
+  },
+  emptyHistoryTitle: {
+    fontSize: 14.5,
     fontWeight: '800',
-    color: COLORS.success,
+    color: DELIVERY_THEME.textPrimary,
+  },
+  emptyHistorySub: {
+    fontSize: 12.5,
+    color: DELIVERY_THEME.textSecondary,
+    textAlign: 'center',
+    lineHeight: 18,
   },
 });

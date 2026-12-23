@@ -1,24 +1,76 @@
-import React from 'react';
+import React, { useCallback, useEffect } from 'react';
 import {
-  View,
-  Text,
+  ActivityIndicator,
+  RefreshControl,
   ScrollView,
-  TouchableOpacity,
   StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, formatINR } from '@zisti/shared';
+import { COLORS, Order, formatINR } from '@zisti/shared';
 import { useOrderStore } from '../../store/orderStore';
+import { useAuthStore } from '../../store/authStore';
+import { getCustomerApiUrl } from '../../utils/apiConfig';
+import { isFailureTerminalStatus, isTerminalOrderStatus } from '../../utils/orderTracking';
+
+function getOrderStatusBadge(status: Order['status']): {
+  label: string;
+  color: string;
+  icon: keyof typeof Ionicons.glyphMap;
+} {
+  if (status === 'DELIVERED') {
+    return { label: 'Delivered', color: COLORS.success, icon: 'checkmark-circle' };
+  }
+  if (status === 'CANCELLED') {
+    return { label: 'Cancelled', color: '#DC2626', icon: 'close-circle' };
+  }
+  if (status === 'REJECTED' || status === 'FAILED') {
+    return { label: status === 'REJECTED' ? 'Rejected' : 'Failed', color: '#DC2626', icon: 'alert-circle' };
+  }
+  return { label: 'In Progress', color: COLORS.primary, icon: 'time' };
+}
 
 export default function OrdersScreen() {
   const router = useRouter();
-  const { activeOrder } = useOrderStore();
+  const {
+    activeOrder,
+    orders,
+    isLoadingOrders,
+    ordersError,
+    loadMyOrders,
+  } = useOrderStore();
+  const { isAuthenticated, user } = useAuthStore();
+
+  const apiConfigured = Boolean(getCustomerApiUrl());
+  const isSignedInCustomer = Boolean(isAuthenticated && !user?.isGuest);
+
+  const handleRefresh = useCallback(() => {
+    if (!apiConfigured || !isSignedInCustomer) return;
+    void loadMyOrders();
+  }, [apiConfigured, isSignedInCustomer, loadMyOrders]);
+
+  useEffect(() => {
+    if (apiConfigured && isSignedInCustomer) {
+      void loadMyOrders();
+    }
+  }, [apiConfigured, isSignedInCustomer, loadMyOrders]);
+
+  const combinedOrders: Order[] =
+    orders.length > 0
+      ? orders
+      : !apiConfigured && __DEV__ && activeOrder
+      ? [activeOrder]
+      : [];
+
+  const activeOrders = combinedOrders.filter((o) => !isTerminalOrderStatus(o.status));
+  const pastOrders = combinedOrders.filter((o) => isTerminalOrderStatus(o.status));
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>My Orders</Text>
       </View>
@@ -26,35 +78,92 @@ export default function OrdersScreen() {
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={isLoadingOrders}
+            onRefresh={handleRefresh}
+            tintColor={COLORS.primary}
+          />
+        }
       >
-        {/* Active Order Card */}
-        {activeOrder && activeOrder.status !== 'DELIVERED' && (
-          <View style={styles.activeOrderCard}>
+        {!isSignedInCustomer && (
+          <View style={styles.emptyCard}>
+            <Ionicons name="receipt-outline" size={40} color={COLORS.textMuted} />
+            <Text style={styles.emptyTitle}>Sign in to view your orders</Text>
+            <Text style={styles.emptySub}>
+              Track live deliveries, view order details, and reorder your favourites.
+            </Text>
+            <TouchableOpacity
+              style={styles.primaryActionBtn}
+              onPress={() => router.push('/(auth)/login')}
+            >
+              <Text style={styles.primaryActionBtnText}>Log In</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {isSignedInCustomer && isLoadingOrders && combinedOrders.length === 0 && (
+          <View style={styles.emptyCard}>
+            <ActivityIndicator size="large" color={COLORS.primary} />
+            <Text style={styles.emptyTitle}>Loading your orders...</Text>
+          </View>
+        )}
+
+        {isSignedInCustomer && !isLoadingOrders && ordersError && combinedOrders.length === 0 && (
+          <View style={styles.emptyCard}>
+            <Ionicons name="cloud-offline-outline" size={40} color={COLORS.primary} />
+            <Text style={styles.emptyTitle}>Could not load orders</Text>
+            <Text style={styles.emptySub}>{ordersError}</Text>
+            <TouchableOpacity style={styles.primaryActionBtn} onPress={handleRefresh}>
+              <Text style={styles.primaryActionBtnText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {isSignedInCustomer &&
+          !isLoadingOrders &&
+          !ordersError &&
+          combinedOrders.length === 0 && (
+            <View style={styles.emptyCard}>
+              <Ionicons name="fast-food-outline" size={40} color={COLORS.textMuted} />
+              <Text style={styles.emptyTitle}>No orders yet</Text>
+              <Text style={styles.emptySub}>
+                Explore restaurants nearby and place your first order on Zisti.
+              </Text>
+              <TouchableOpacity
+                style={styles.primaryActionBtn}
+                onPress={() => router.push('/(tabs)')}
+              >
+                <Text style={styles.primaryActionBtnText}>Browse Restaurants</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+        {activeOrders.map((order) => (
+          <View key={order.id} style={styles.activeOrderCard}>
             <View style={styles.cardHeaderRow}>
               <View style={styles.liveIndicator}>
                 <View style={styles.pulseDot} />
                 <Text style={styles.liveLabel}>IN PROGRESS</Text>
               </View>
-              <Text style={styles.orderId}>#{activeOrder.id}</Text>
+              <Text style={styles.orderId}>#{order.id}</Text>
             </View>
 
-            <Text style={styles.restaurantName}>
-              {activeOrder.restaurant.name}
-            </Text>
+            <Text style={styles.restaurantName}>{order.restaurant.name}</Text>
             <Text style={styles.orderItemsSummary}>
-              {activeOrder.items.map((i) => `${i.quantity}x ${i.menuItem.name}`).join(', ')}
+              {order.items.map((i) => `${i.quantity}x ${i.menuItem.name}`).join(', ')}
             </Text>
 
             <View style={styles.cardFooterRow}>
               <Text style={styles.orderAmount}>
-                {formatINR(activeOrder.pricing.grandTotal)}
+                {formatINR(order.pricing.grandTotal)}
               </Text>
               <TouchableOpacity
                 style={styles.trackBtn}
                 onPress={() =>
                   router.push({
                     pathname: '/tracking/[orderId]',
-                    params: { orderId: activeOrder.id },
+                    params: { orderId: order.id },
                   })
                 }
               >
@@ -63,60 +172,70 @@ export default function OrdersScreen() {
               </TouchableOpacity>
             </View>
           </View>
+        ))}
+
+        {pastOrders.length > 0 && (
+          <>
+            <Text style={styles.pastOrdersTitle}>Past Orders</Text>
+            {pastOrders.map((order) => {
+              const badge = getOrderStatusBadge(order.status);
+              const isFailed = isFailureTerminalStatus(order.status);
+              return (
+                <TouchableOpacity
+                  key={order.id}
+                  activeOpacity={0.85}
+                  style={styles.pastCard}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/tracking/[orderId]',
+                      params: { orderId: order.id },
+                    })
+                  }
+                >
+                  <View style={styles.pastHeader}>
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={styles.pastRestName}>{order.restaurant.name}</Text>
+                      <Text style={styles.pastDate}>
+                        {order.placedAt ? `${order.placedAt} • ` : ''}
+                        {badge.label}
+                      </Text>
+                    </View>
+                    <Ionicons name={badge.icon} size={20} color={badge.color} />
+                  </View>
+
+                  <Text style={styles.pastItemsText}>
+                    {order.items.map((i) => `${i.quantity}x ${i.menuItem.name}`).join(', ')}
+                  </Text>
+
+                  <View style={styles.pastFooter}>
+                    <Text style={styles.pastAmount}>{formatINR(order.pricing.grandTotal)}</Text>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <TouchableOpacity
+                        style={styles.detailsBtn}
+                        onPress={() =>
+                          router.push({
+                            pathname: '/tracking/[orderId]',
+                            params: { orderId: order.id },
+                          })
+                        }
+                      >
+                        <Text style={styles.detailsBtnText}>Details</Text>
+                      </TouchableOpacity>
+                      {!isFailed && order.restaurant.id ? (
+                        <TouchableOpacity
+                          style={styles.reorderBtn}
+                          onPress={() => router.push(`/restaurant/${order.restaurant.id}`)}
+                        >
+                          <Text style={styles.reorderBtnText}>Reorder</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </>
         )}
-
-        {/* Past Orders Section */}
-        <Text style={styles.pastOrdersTitle}>Past Orders</Text>
-
-        {/* Past Order 1 */}
-        <View style={styles.pastCard}>
-          <View style={styles.pastHeader}>
-            <View>
-              <Text style={styles.pastRestName}>The Biryani House</Text>
-              <Text style={styles.pastDate}>Yesterday, 8:45 PM • Delivered</Text>
-            </View>
-            <Ionicons name="checkmark-circle" size={20} color={COLORS.success} />
-          </View>
-
-          <Text style={styles.pastItemsText}>
-            1x Hyderabadi Chicken Biryani, 1x Paneer Tikka Kebab
-          </Text>
-
-          <View style={styles.pastFooter}>
-            <Text style={styles.pastAmount}>₹488</Text>
-            <TouchableOpacity
-              style={styles.reorderBtn}
-              onPress={() => router.push('/restaurant/rest-2')}
-            >
-              <Text style={styles.reorderBtnText}>Reorder</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* Past Order 2 */}
-        <View style={styles.pastCard}>
-          <View style={styles.pastHeader}>
-            <View>
-              <Text style={styles.pastRestName}>South Spice</Text>
-              <Text style={styles.pastDate}>14 Nov 2026, 9:15 AM • Delivered</Text>
-            </View>
-            <Ionicons name="checkmark-circle" size={20} color={COLORS.success} />
-          </View>
-
-          <Text style={styles.pastItemsText}>
-            2x Masala Dosa with Filter Coffee
-          </Text>
-
-          <View style={styles.pastFooter}>
-            <Text style={styles.pastAmount}>₹220</Text>
-            <TouchableOpacity
-              style={styles.reorderBtn}
-              onPress={() => router.push('/restaurant/rest-4')}
-            >
-              <Text style={styles.reorderBtnText}>Reorder</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
 
         <View style={{ height: 40 }} />
       </ScrollView>
@@ -144,6 +263,39 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: 16,
     gap: 16,
+  },
+  emptyCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 28,
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderColor: '#EEEEEE',
+  },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    textAlign: 'center',
+  },
+  emptySub: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  primaryActionBtn: {
+    marginTop: 6,
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  primaryActionBtnText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
   },
   activeOrderCard: {
     backgroundColor: '#FFFFFF',
@@ -274,6 +426,18 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: COLORS.textPrimary,
+  },
+  detailsBtn: {
+    borderWidth: 1,
+    borderColor: '#D4D4D4',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  detailsBtnText: {
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    fontWeight: '600',
   },
   reorderBtn: {
     borderWidth: 1.5,

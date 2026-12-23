@@ -1,32 +1,82 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  View,
+  AccessibilityInfo,
+  ActivityIndicator,
+  Alert,
+  Animated,
+  ScrollView,
+  StyleSheet,
   Text,
   TouchableOpacity,
-  StyleSheet,
-  Dimensions,
+  View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, MOCK_NEW_OFFER, formatINR } from '@zisti/shared';
+import { formatINR } from '@zisti/shared';
 import { useDeliveryStore } from '../store/deliveryStore';
-
-const { width } = Dimensions.get('window');
+import { usePartnerAuthStore } from '../store/partnerAuthStore';
+import { getDeliveryDispatchApiBaseUrl } from '../services/deliveryDispatchService';
+import { canPartnerGoOnDuty } from '../utils/partnerAuthValidation';
+import { DELIVERY_THEME, isOfferExpired } from '../utils/deliveryUiHelpers';
 
 export default function NewDeliveryOfferModal() {
   const router = useRouter();
-  const { activeOffer, acceptOffer, declineOffer } = useDeliveryStore();
-  const offer = activeOffer || MOCK_NEW_OFFER;
-
-  const [secondsLeft, setSecondsLeft] = useState(20);
+  const params = useLocalSearchParams<{ offerId?: string }>();
+  const {
+    activeOffer,
+    acceptOffer,
+    declineOffer,
+    acceptOfferRemote,
+    declineOfferRemote,
+    fetchOfferById,
+  } = useDeliveryStore();
+  const { partner } = usePartnerAuthStore();
 
   useEffect(() => {
+    if (params.offerId && getDeliveryDispatchApiBaseUrl()) {
+      void fetchOfferById(String(params.offerId));
+    }
+  }, [params.offerId, fetchOfferById]);
+
+  const offer = activeOffer;
+  const hasRealExpiry = Boolean(
+    offer && typeof offer.expiresInSeconds === 'number' && offer.expiresInSeconds > 0
+  );
+
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(() =>
+    hasRealExpiry && offer ? offer.expiresInSeconds : null
+  );
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const entranceAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((reduce) => {
+        if (reduce) {
+          entranceAnim.setValue(1);
+          return;
+        }
+        Animated.spring(entranceAnim, {
+          toValue: 1,
+          useNativeDriver: true,
+          tension: 65,
+          friction: 10,
+        }).start();
+      })
+      .catch(() => entranceAnim.setValue(1));
+  }, [entranceAnim]);
+
+  useEffect(() => {
+    if (!offer || !hasRealExpiry) return;
+    setSecondsLeft(offer.expiresInSeconds);
+
     const timer = setInterval(() => {
       setSecondsLeft((prev) => {
+        if (prev === null) return null;
         if (prev <= 1) {
           clearInterval(timer);
-          declineOffer();
-          router.back();
           return 0;
         }
         return prev - 1;
@@ -34,196 +84,367 @@ export default function NewDeliveryOfferModal() {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, []);
+  }, [offer?.orderId, hasRealExpiry]);
 
-  const handleAccept = () => {
-    acceptOffer(offer);
-    router.replace('/navigation');
+  if (!offer) {
+    return (
+      <SafeAreaView style={styles.backdrop} edges={['top', 'bottom']}>
+        <View style={styles.modalCard}>
+          <Text style={styles.title}>No Active Delivery Request</Text>
+          <Text style={styles.emptySub}>
+            Incoming delivery opportunities will appear here when assigned by the dispatch backend.
+          </Text>
+          <TouchableOpacity style={styles.closeBtn} onPress={() => router.back()}>
+            <Text style={styles.closeBtnText}>Close</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const expired = isOfferExpired(secondsLeft);
+
+  const handleAccept = async () => {
+    if (isProcessing || expired) return;
+    if (!canPartnerGoOnDuty(partner?.accountStatus)) {
+      const msg = 'Only approved delivery partners can accept delivery requests.';
+      setActionError(msg);
+      Alert.alert('Approval Required', msg);
+      return;
+    }
+
+    setIsProcessing(true);
+    setActionError(null);
+    try {
+      if (getDeliveryDispatchApiBaseUrl()) {
+        const res = await acceptOfferRemote(offer.id);
+        if (!res.ok) {
+          setActionError(res.message || 'Unable to accept delivery offer.');
+          return;
+        }
+      } else {
+        setActionError('Delivery dispatch backend is not configured yet.');
+        return;
+      }
+      router.replace('/navigation');
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
-  const handleDecline = () => {
-    declineOffer();
-    router.back();
+  const handleDecline = async () => {
+    if (isProcessing) return;
+    setIsProcessing(true);
+    try {
+      if (getDeliveryDispatchApiBaseUrl()) {
+        const res = await declineOfferRemote(offer.id);
+        if (!res.ok) {
+          setActionError(res.message || 'Unable to decline delivery offer.');
+          return;
+        }
+      } else {
+        declineOffer();
+      }
+      router.back();
+    } finally {
+      setIsProcessing(false);
+    }
   };
+
+  const cardTranslateY = entranceAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [24, 0],
+  });
 
   return (
-    <View style={styles.backdrop}>
-      <View style={styles.modalCard}>
-        {/* Header */}
-        <View style={styles.headerRow}>
-          <View style={styles.badgeRow}>
-            <View style={styles.pulseDot} />
-            <Text style={styles.badgeText}>INCOMING ORDER</Text>
+    <SafeAreaView style={styles.backdrop} edges={['top', 'bottom']}>
+      <ScrollView
+        contentContainerStyle={styles.scrollCenter}
+        showsVerticalScrollIndicator={false}
+      >
+        <Animated.View
+          style={[
+            styles.modalCard,
+            { opacity: entranceAnim, transform: [{ translateY: cardTranslateY }] },
+          ]}
+        >
+          {/* A. Header */}
+          <View style={styles.headerRow}>
+            <View style={styles.badgeRow}>
+              <View style={styles.pulseDot} />
+              <Text style={styles.badgeText}>NEW DELIVERY REQUEST</Text>
+            </View>
+            {secondsLeft !== null ? (
+              <View style={[styles.timerPill, expired && styles.timerPillExpired]}>
+                <Text style={[styles.timerText, expired && styles.timerTextExpired]}>
+                  {expired ? 'Expired' : `${secondsLeft}s`}
+                </Text>
+              </View>
+            ) : null}
           </View>
-          <Text style={styles.timerBadge}>{secondsLeft}s</Text>
-        </View>
 
-        <Text style={styles.title}>New Delivery Offer</Text>
-
-        {/* Payout Hero */}
-        <View style={styles.payoutCard}>
-          <Text style={styles.payoutValue}>{formatINR(offer.payout)}</Text>
-          <Text style={styles.payoutBreakdown}>
-            (₹{offer.basePay} base + ₹{offer.incentive} incentive)
+          <Text style={styles.title}>Delivery Opportunity</Text>
+          <Text style={styles.subtitle}>
+            Review pickup, drop-off, and trip payout before accepting.
           </Text>
-        </View>
 
-        {/* Route Details */}
-        <View style={styles.routeContainer}>
-          {/* Pickup */}
-          <View style={styles.routePoint}>
-            <View style={styles.pickupDot}>
-              <Ionicons name="restaurant" size={12} color="#FFFFFF" />
-            </View>
-            <View style={styles.pointInfo}>
-              <Text style={styles.pointType}>Pickup</Text>
-              <Text style={styles.pointName}>{offer.pickupRestaurantName}</Text>
-              <Text style={styles.pointDistance}>
-                {offer.pickupArea} ({offer.pickupDistanceKm} km)
+          {/* B. Earnings & Metrics */}
+          <View style={styles.payoutCard}>
+            <Text style={styles.payoutLabel}>Estimated Earnings</Text>
+            <Text style={styles.payoutValue}>{formatINR(offer.payout)}</Text>
+            {offer.incentive > 0 ? (
+              <Text style={styles.payoutBreakdown}>
+                Includes {formatINR(offer.basePay)} base + {formatINR(offer.incentive)} incentive
               </Text>
+            ) : (
+              <Text style={styles.payoutBreakdown}>Base trip payout</Text>
+            )}
+          </View>
+
+          <View style={styles.metricsRow}>
+            <View style={styles.metricBox}>
+              <Ionicons name="navigate-outline" size={16} color={DELIVERY_THEME.primary} />
+              <Text style={styles.metricVal}>{offer.totalDistanceKm} km</Text>
+              <Text style={styles.metricLabel}>Est. Distance</Text>
+            </View>
+            <View style={styles.metricBox}>
+              <Ionicons name="time-outline" size={16} color={DELIVERY_THEME.primary} />
+              <Text style={styles.metricVal}>{offer.estimatedDurationMins} mins</Text>
+              <Text style={styles.metricLabel}>Est. Duration</Text>
             </View>
           </View>
 
-          {/* Dotted Line */}
-          <View style={styles.dottedConnector} />
-
-          {/* Drop */}
-          <View style={styles.routePoint}>
-            <View style={styles.dropDot}>
-              <Ionicons name="location" size={12} color="#FFFFFF" />
+          {/* C. Route Location Summary (no fabricated map coordinates) */}
+          <View style={styles.routeCard}>
+            <View style={styles.routePoint}>
+              <View style={styles.pickupDot}>
+                <Ionicons name="restaurant" size={12} color="#FFFFFF" />
+              </View>
+              <View style={styles.pointInfo}>
+                <Text style={styles.pointType}>PICKUP</Text>
+                <Text style={styles.pointName}>{offer.pickupRestaurantName}</Text>
+                <Text style={styles.pointMeta}>
+                  {offer.pickupArea} ({offer.pickupDistanceKm} km away)
+                </Text>
+              </View>
             </View>
-            <View style={styles.pointInfo}>
-              <Text style={styles.pointType}>Drop</Text>
-              <Text style={styles.pointName}>{offer.dropCustomerName}</Text>
-              <Text style={styles.pointDistance}>
-                {offer.dropArea} ({offer.dropDistanceKm} km)
-              </Text>
+
+            <View style={styles.connector} />
+
+            <View style={styles.routePoint}>
+              <View style={styles.dropDot}>
+                <Ionicons name="location" size={12} color="#FFFFFF" />
+              </View>
+              <View style={styles.pointInfo}>
+                <Text style={styles.pointType}>DROP-OFF</Text>
+                <Text style={styles.pointName}>{offer.dropCustomerName}</Text>
+                <Text style={styles.pointMeta}>
+                  {offer.dropArea} ({offer.dropDistanceKm} km trip)
+                </Text>
+              </View>
             </View>
           </View>
-        </View>
 
-        {/* Total stats */}
-        <View style={styles.metaRow}>
-          <Text style={styles.metaText}>Total Distance: {offer.totalDistanceKm} km</Text>
-          <Text style={styles.dotSep}>•</Text>
-          <Text style={styles.metaText}>Est. Time: {offer.estimatedDurationMins} mins</Text>
-        </View>
+          {actionError ? (
+            <Text style={styles.errorText}>{actionError}</Text>
+          ) : null}
 
-        {/* Action Buttons */}
-        <View style={styles.btnRow}>
-          <TouchableOpacity
-            style={styles.declineBtn}
-            activeOpacity={0.8}
-            onPress={handleDecline}
-          >
-            <Text style={styles.declineBtnText}>Decline</Text>
-          </TouchableOpacity>
+          {expired ? (
+            <View style={styles.expiredBanner}>
+              <Text style={styles.expiredBannerText}>
+                This delivery offer has expired and can no longer be accepted.
+              </Text>
+            </View>
+          ) : null}
 
-          <TouchableOpacity
-            style={styles.acceptBtn}
-            activeOpacity={0.9}
-            onPress={handleAccept}
-          >
-            <Text style={styles.acceptBtnText}>
-              Accept ({secondsLeft}s)
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-    </View>
+          {/* D. Actions */}
+          <View style={styles.btnRow}>
+            <TouchableOpacity
+              style={[styles.declineBtn, isProcessing && { opacity: 0.6 }]}
+              activeOpacity={0.8}
+              disabled={isProcessing}
+              onPress={handleDecline}
+            >
+              <Text style={styles.declineBtnText}>Decline</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.acceptBtn,
+                (isProcessing || expired) && styles.acceptBtnDisabled,
+              ]}
+              activeOpacity={0.9}
+              disabled={isProcessing || expired}
+              onPress={handleAccept}
+            >
+              {isProcessing ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={styles.acceptBtnText}>
+                  {expired ? 'Offer Expired' : 'Accept Delivery'}
+                </Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </Animated.View>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    backgroundColor: 'rgba(17, 24, 39, 0.68)',
+  },
+  scrollCenter: {
+    flexGrow: 1,
     justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
+    padding: 18,
   },
   modalCard: {
     width: '100%',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DELIVERY_THEME.card,
     borderRadius: 20,
     padding: 20,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
     shadowRadius: 16,
     elevation: 8,
+    gap: 14,
   },
   headerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 6,
   },
   badgeRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
   },
   pulseDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: COLORS.primary,
-    marginRight: 6,
+    backgroundColor: DELIVERY_THEME.primary,
   },
   badgeText: {
     fontSize: 11,
     fontWeight: '800',
-    color: COLORS.primary,
-    letterSpacing: 0.5,
+    color: DELIVERY_THEME.primary,
+    letterSpacing: 0.6,
   },
-  timerBadge: {
-    backgroundColor: '#FEE2E2',
-    color: COLORS.primary,
-    fontSize: 13,
+  timerPill: {
+    backgroundColor: '#FEF2F2',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+  },
+  timerPillExpired: {
+    backgroundColor: '#F3F4F6',
+  },
+  timerText: {
+    fontSize: 12.5,
     fontWeight: '800',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
+    color: DELIVERY_THEME.primary,
+  },
+  timerTextExpired: {
+    color: DELIVERY_THEME.textSecondary,
   },
   title: {
-    fontSize: 22,
+    fontSize: 21,
     fontWeight: '800',
-    color: COLORS.textPrimary,
-    marginBottom: 12,
+    color: DELIVERY_THEME.textPrimary,
+  },
+  subtitle: {
+    fontSize: 13,
+    color: DELIVERY_THEME.textSecondary,
+    marginTop: -8,
+  },
+  emptySub: {
+    fontSize: 13.5,
+    color: DELIVERY_THEME.textSecondary,
+    lineHeight: 19,
+  },
+  closeBtn: {
+    minHeight: 46,
+    borderRadius: 12,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  closeBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: DELIVERY_THEME.textPrimary,
   },
   payoutCard: {
     backgroundColor: '#F0FDF4',
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: '#BBF7D0',
     borderRadius: 14,
-    paddingVertical: 14,
+    padding: 14,
     alignItems: 'center',
-    marginBottom: 16,
   },
-  payoutValue: {
-    fontSize: 32,
-    fontWeight: '900',
+  payoutLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
     color: '#15803D',
   },
-  payoutBreakdown: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
+  payoutValue: {
+    fontSize: 28,
+    fontWeight: '900',
+    color: DELIVERY_THEME.success,
     marginTop: 2,
   },
-  routeContainer: {
-    paddingHorizontal: 8,
-    marginBottom: 14,
+  payoutBreakdown: {
+    fontSize: 12,
+    color: '#166534',
+    marginTop: 2,
+  },
+  metricsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  metricBox: {
+    flex: 1,
+    backgroundColor: DELIVERY_THEME.background,
+    borderRadius: 12,
+    padding: 12,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: DELIVERY_THEME.border,
+    gap: 3,
+  },
+  metricVal: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: DELIVERY_THEME.textPrimary,
+  },
+  metricLabel: {
+    fontSize: 11,
+    color: DELIVERY_THEME.textSecondary,
+    fontWeight: '600',
+  },
+  routeCard: {
+    backgroundColor: DELIVERY_THEME.background,
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: DELIVERY_THEME.border,
   },
   routePoint: {
     flexDirection: 'row',
     alignItems: 'flex-start',
+    gap: 10,
   },
   pickupDot: {
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: '#4B5563',
+    backgroundColor: DELIVERY_THEME.textPrimary,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 2,
@@ -232,88 +453,88 @@ const styles = StyleSheet.create({
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: COLORS.primary,
+    backgroundColor: DELIVERY_THEME.success,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 2,
   },
-  dottedConnector: {
+  pointInfo: { flex: 1 },
+  pointType: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: DELIVERY_THEME.textSecondary,
+    letterSpacing: 0.6,
+  },
+  pointName: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: DELIVERY_THEME.textPrimary,
+    marginTop: 1,
+  },
+  pointMeta: {
+    fontSize: 12,
+    color: DELIVERY_THEME.textSecondary,
+    marginTop: 2,
+  },
+  connector: {
     width: 2,
-    height: 26,
+    height: 16,
     backgroundColor: '#D1D5DB',
     marginLeft: 11,
     marginVertical: 4,
   },
-  pointInfo: {
-    marginLeft: 12,
-    flex: 1,
-  },
-  pointType: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: COLORS.textMuted,
-    textTransform: 'uppercase',
-  },
-  pointName: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-    marginTop: 1,
-  },
-  pointDistance: {
+  errorText: {
     fontSize: 12.5,
-    color: COLORS.textSecondary,
-    marginTop: 1,
-  },
-  metaRow: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingVertical: 8,
-    borderTopWidth: 1,
-    borderTopColor: '#F3F4F6',
-    marginBottom: 16,
-  },
-  metaText: {
-    fontSize: 12,
     fontWeight: '600',
-    color: COLORS.textSecondary,
+    color: DELIVERY_THEME.error,
+    textAlign: 'center',
   },
-  dotSep: {
-    marginHorizontal: 8,
-    color: COLORS.textMuted,
+  expiredBanner: {
+    backgroundColor: '#FEF2F2',
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  expiredBannerText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#B91C1C',
+    textAlign: 'center',
   },
   btnRow: {
     flexDirection: 'row',
-    gap: 12,
+    gap: 10,
   },
   declineBtn: {
     flex: 1,
-    backgroundColor: '#F3F4F6',
-    paddingVertical: 14,
-    borderRadius: 12,
+    minHeight: 50,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#D1D5DB',
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
+    justifyContent: 'center',
   },
   declineBtnText: {
-    color: COLORS.textSecondary,
     fontSize: 15,
     fontWeight: '700',
+    color: DELIVERY_THEME.textPrimary,
   },
   acceptBtn: {
     flex: 1.5,
-    backgroundColor: COLORS.primary,
-    paddingVertical: 14,
-    borderRadius: 12,
+    minHeight: 50,
+    borderRadius: 14,
+    backgroundColor: DELIVERY_THEME.primary,
     alignItems: 'center',
-    shadowColor: COLORS.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    elevation: 4,
+    justifyContent: 'center',
+  },
+  acceptBtnDisabled: {
+    backgroundColor: '#9CA3AF',
   },
   acceptBtnText: {
-    color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '800',
+    color: '#FFFFFF',
   },
 });

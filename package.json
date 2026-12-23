@@ -9,8 +9,10 @@
   "scripts": {
     "start:customer": "npm run start --workspace=apps/customer-app",
     "start:delivery": "npm run start --workspace=apps/delivery-app",
+    "start:restaurant": "npm run start --workspace=apps/restaurant-app",
     "customer": "npm run start --workspace=apps/customer-app",
     "delivery": "npm run start --workspace=apps/delivery-app",
+    "restaurant": "npm run start --workspace=apps/restaurant-app",
     "mock-server": "node packages/mock-backend/src/index.js"
   },
   "devDependencies": {

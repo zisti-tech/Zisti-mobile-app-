@@ -1,20 +1,79 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
-  View,
-  Text,
+  AccessibilityInfo,
+  Animated,
+  Easing,
   Image,
-  TouchableOpacity,
+  ScrollView,
   StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+  useWindowDimensions,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { COLORS } from '@zisti/shared';
+import { CinematicSpiceBackground } from '../components/CinematicSpiceBackground';
 import { useAuthStore } from '../store/authStore';
+
+const ZISTI_OFFICIAL_LOGO = require('../assets/zisti-logo-transparent.png');
 
 export default function SplashScreen() {
   const router = useRouter();
   const { loginAsGuest } = useAuthStore();
+  const { width, height } = useWindowDimensions();
+
+  const isVerySmallWidth = width < 360;
+  const isCompactHeight = height < 680;
+  const isShortLandscape = width > height && height < 500;
+  const isTabletOrWide = width >= 600;
+  const logoWidth = isShortLandscape
+    ? Math.min(130, Math.round(height * 0.28))
+    : Math.min(220, Math.max(136, Math.round(Math.min(width * 0.48, height * 0.25))));
+  const horizontalPadding = isVerySmallWidth ? 18 : 24;
+  const headlineSize = isShortLandscape ? 23 : isVerySmallWidth ? 26 : isCompactHeight ? 28 : 33;
+  const headlineLineHeight = headlineSize + 6;
+  const buttonHeight = isShortLandscape ? 44 : isCompactHeight ? 46 : 52;
+
+  const entranceOpacity = useRef(new Animated.Value(0)).current;
+  const entranceShift = useRef(new Animated.Value(16)).current;
+
+  useEffect(() => {
+    let mounted = true;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((reduce) => {
+        if (!mounted) return;
+        if (reduce) {
+          entranceOpacity.setValue(1);
+          entranceShift.setValue(0);
+          return;
+        }
+        Animated.parallel([
+          Animated.timing(entranceOpacity, {
+            toValue: 1,
+            duration: 460,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(entranceShift, {
+            toValue: 0,
+            duration: 460,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+        ]).start();
+      })
+      .catch(() => {
+        entranceOpacity.setValue(1);
+        entranceShift.setValue(0);
+      });
+
+    return () => {
+      mounted = false;
+    };
+  }, [entranceOpacity, entranceShift]);
 
   const handleGuest = () => {
     loginAsGuest();
@@ -24,54 +83,111 @@ export default function SplashScreen() {
   return (
     <View style={styles.container}>
       <StatusBar style="light" />
-      <SafeAreaView style={styles.safeArea}>
-        {/* Brand Header */}
-        <View style={styles.header}>
-          <Text style={styles.logoTitle}>Zisti</Text>
-          <Text style={styles.logoSubtitle}>VERY TASTY!</Text>
-        </View>
+      <CinematicSpiceBackground />
 
-        {/* Hero Food Image */}
-        <View style={styles.imageContainer}>
-          <Image
-            source={{
-              uri: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=800&q=80',
-            }}
-            style={styles.heroImage}
-            resizeMode="cover"
-          />
-        </View>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+        <ScrollView
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              paddingHorizontal: horizontalPadding,
+              maxWidth: isTabletOrWide ? 460 : undefined,
+              width: '100%',
+              alignSelf: 'center',
+            },
+          ]}
+          showsVerticalScrollIndicator={false}
+          bounces={false}
+        >
+          {/* Upper-Middle Brand Logo & Hero Copy */}
+          <Animated.View
+            style={[
+              styles.centerHero,
+              isCompactHeight && styles.centerHeroCompact,
+              {
+                opacity: entranceOpacity,
+                transform: [{ translateY: entranceShift }],
+              },
+            ]}
+          >
+            <Image
+              source={ZISTI_OFFICIAL_LOGO}
+              style={[
+                styles.logoImage,
+                isCompactHeight && { marginBottom: 14 },
+                {
+                  width: logoWidth,
+                  height: Math.round(logoWidth * (141 / 198)),
+                },
+              ]}
+              resizeMode="contain"
+              accessibilityLabel="Zisti Very Tasty official logo"
+            />
 
-        {/* Content & Action Buttons */}
-        <View style={styles.bottomContent}>
-          <Text style={styles.heroText}>Delicious Food At Your Doorstep</Text>
-
-          <View style={styles.buttonGroup}>
-            <TouchableOpacity
-              style={styles.signUpBtn}
-              activeOpacity={0.9}
-              onPress={() => router.push('/(auth)/signup')}
+            <Text
+              style={[
+                styles.heroText,
+                { fontSize: headlineSize, lineHeight: headlineLineHeight },
+              ]}
             >
-              <Text style={styles.signUpText}>Sign Up</Text>
-            </TouchableOpacity>
+              India's new{'\n'}food delivery app
+            </Text>
+            <Text style={[styles.heroSubtext, isVerySmallWidth && { fontSize: 13 }]}>
+              Order food online from the best restaurants near you
+            </Text>
+          </Animated.View>
 
-            <TouchableOpacity
-              style={styles.loginBtn}
-              activeOpacity={0.85}
-              onPress={() => router.push('/(auth)/login')}
+          {/* Bottom Action Buttons */}
+          <Animated.View
+            style={[
+              styles.buttonGroup,
+              {
+                opacity: entranceOpacity,
+                transform: [{ translateY: entranceShift }],
+              },
+            ]}
+          >
+            <View
+              style={
+                isShortLandscape
+                  ? { flexDirection: 'row', gap: 10, width: '100%' }
+                  : { gap: 11, width: '100%' }
+              }
             >
-              <Text style={styles.loginText}>Login</Text>
-            </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.signUpBtn,
+                  { minHeight: buttonHeight },
+                  isShortLandscape && { flex: 1 },
+                ]}
+                activeOpacity={0.9}
+                onPress={() => router.push('/(auth)/signup')}
+              >
+                <Text style={styles.signUpText}>Sign Up</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.loginBtn,
+                  { minHeight: buttonHeight },
+                  isShortLandscape && { flex: 1 },
+                ]}
+                activeOpacity={0.85}
+                onPress={() => router.push('/(auth)/login')}
+              >
+                <Text style={styles.loginText}>Log In</Text>
+              </TouchableOpacity>
+            </View>
 
             <TouchableOpacity
               style={styles.skipBtn}
-              activeOpacity={0.7}
+              activeOpacity={0.75}
               onPress={handleGuest}
             >
               <Text style={styles.skipText}>Continue as Guest →</Text>
             </TouchableOpacity>
-          </View>
-        </View>
+          </Animated.View>
+        </ScrollView>
       </SafeAreaView>
     </View>
   );
@@ -80,85 +196,86 @@ export default function SplashScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: COLORS.primary,
+    backgroundColor: '#060403',
   },
   safeArea: {
     flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
     justifyContent: 'space-between',
     paddingHorizontal: 24,
-    paddingVertical: 16,
+    paddingTop: 14,
+    paddingBottom: 20,
   },
-  header: {
-    alignItems: 'center',
-    marginTop: 20,
-  },
-  logoTitle: {
-    fontSize: 48,
-    fontWeight: '900',
-    color: '#FFFFFF',
-    letterSpacing: -1,
-    fontStyle: 'italic',
-  },
-  logoSubtitle: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#FFFFFF',
-    letterSpacing: 3,
-    marginTop: -4,
-  },
-  imageContainer: {
+  centerHero: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    marginVertical: 20,
+    paddingTop: 22,
+    paddingBottom: 20,
   },
-  heroImage: {
-    width: 260,
-    height: 260,
-    borderRadius: 130,
-    borderWidth: 6,
-    borderColor: 'rgba(255, 255, 255, 0.25)',
+  centerHeroCompact: {
+    paddingTop: 10,
+    paddingBottom: 12,
   },
-  bottomContent: {
-    width: '100%',
-    alignItems: 'center',
-    marginBottom: 20,
+  logoImage: {
+    marginBottom: 22,
   },
   heroText: {
-    fontSize: 24,
-    fontWeight: '800',
+    fontSize: 33,
+    fontWeight: '900',
     color: '#FFFFFF',
     textAlign: 'center',
-    marginBottom: 28,
-    lineHeight: 32,
-    paddingHorizontal: 16,
+    lineHeight: 39,
+    letterSpacing: -0.6,
+    textShadowColor: 'rgba(0, 0, 0, 0.65)',
+    textShadowOffset: { width: 0, height: 2 },
+    textShadowRadius: 8,
+  },
+  heroTextCompact: {
+    fontSize: 28,
+    lineHeight: 34,
+  },
+  heroSubtext: {
+    fontSize: 14,
+    fontWeight: '500',
+    color: 'rgba(255, 255, 255, 0.86)',
+    textAlign: 'center',
+    marginTop: 10,
+    lineHeight: 20,
+    paddingHorizontal: 14,
   },
   buttonGroup: {
     width: '100%',
-    gap: 12,
+    gap: 11,
   },
   signUpBtn: {
-    backgroundColor: '#FFFFFF',
-    paddingVertical: 15,
+    backgroundColor: COLORS.primary,
+    minHeight: 52,
     borderRadius: 14,
     alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
-    shadowRadius: 8,
-    elevation: 4,
+    justifyContent: 'center',
+    shadowColor: COLORS.primary,
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.4,
+    shadowRadius: 12,
+    elevation: 6,
   },
   signUpText: {
-    color: COLORS.primary,
+    color: '#FFFFFF',
     fontSize: 16,
-    fontWeight: '700',
+    fontWeight: '800',
+    letterSpacing: 0.2,
   },
   loginBtn: {
-    backgroundColor: 'transparent',
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
     borderWidth: 1.5,
-    borderColor: '#FFFFFF',
-    paddingVertical: 14,
+    borderColor: 'rgba(255, 255, 255, 0.36)',
+    minHeight: 52,
     borderRadius: 14,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   loginText: {
     color: '#FFFFFF',
@@ -166,13 +283,15 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   skipBtn: {
+    minHeight: 44,
     alignItems: 'center',
-    paddingVertical: 8,
-    marginTop: 4,
+    justifyContent: 'center',
+    marginTop: 2,
   },
   skipText: {
-    color: 'rgba(255, 255, 255, 0.85)',
+    color: '#FDE68A',
     fontSize: 14,
-    fontWeight: '600',
+    fontWeight: '700',
+    letterSpacing: 0.2,
   },
 });

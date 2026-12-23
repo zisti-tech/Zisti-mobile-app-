@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -17,6 +17,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { COLORS } from '@zisti/shared';
 import { useAuthStore } from '../store/authStore';
+import {
+  isValidEmail,
+  normalizeIndianMobile,
+  sanitizePhoneDigits,
+} from '../utils/authValidation';
+import { profileService } from '../services/profileService';
+import { getCustomerApiUrl } from '../utils/apiConfig';
 
 const PRESET_AVATARS = [
   'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&q=80',
@@ -31,12 +38,13 @@ const GENDERS = ['Male', 'Female', 'Other', 'Prefer not to say'];
 
 export default function EditProfileScreen() {
   const router = useRouter();
-  const { user, updateProfile } = useAuthStore();
+  const { user, isAuthenticated, updateProfile } = useAuthStore();
+  const isAuthorized = Boolean(isAuthenticated && user && !user.isGuest);
 
-  const [name, setName] = useState(user?.name || 'Rahul Sharma');
-  const [email, setEmail] = useState(user?.email || 'rahul@gmail.com');
+  const [name, setName] = useState(user?.name || '');
+  const [email, setEmail] = useState(user?.email || '');
   const [phone, setPhone] = useState(
-    user?.phone ? user.phone.replace('+91 ', '') : '9876543210'
+    user?.phone ? sanitizePhoneDigits(user.phone) : ''
   );
   const [selectedAvatar, setSelectedAvatar] = useState(
     user?.avatarUrl || PRESET_AVATARS[0]
@@ -45,27 +53,98 @@ export default function EditProfileScreen() {
   const [dob, setDob] = useState(user?.dob || '15 Aug 1998');
   const [isSaving, setIsSaving] = useState(false);
 
-  const handleSave = () => {
+  useEffect(() => {
+    if (!isAuthorized || !getCustomerApiUrl()) return;
+    let mounted = true;
+    void profileService.fetchProfile().then((res) => {
+      if (!mounted || !res.ok) return;
+      updateProfile(res.data);
+      if (res.data.name) setName(res.data.name);
+      if (res.data.email) setEmail(res.data.email);
+      if (res.data.phone) setPhone(sanitizePhoneDigits(res.data.phone));
+      if (res.data.avatarUrl) setSelectedAvatar(res.data.avatarUrl);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [isAuthorized, updateProfile]);
+
+  if (!isAuthorized) {
+    return (
+      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+        <StatusBar style="dark" />
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 }}>
+          <Ionicons name="lock-closed-outline" size={44} color={COLORS.primary} />
+          <Text style={{ fontSize: 20, fontWeight: '800', color: COLORS.textPrimary, marginTop: 14 }}>
+            Sign In Required
+          </Text>
+          <Text style={{ fontSize: 13.5, color: COLORS.textMuted, textAlign: 'center', marginTop: 8, marginBottom: 20 }}>
+            Please sign in with your Zisti account to view or edit your profile.
+          </Text>
+          <TouchableOpacity
+            onPress={() => router.replace('/(auth)/login')}
+            style={{
+              backgroundColor: COLORS.primary,
+              paddingHorizontal: 24,
+              paddingVertical: 12,
+              borderRadius: 12,
+              marginBottom: 10,
+            }}
+          >
+            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15 }}>Log In</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => router.back()}>
+            <Text style={{ color: COLORS.textMuted, fontWeight: '600', fontSize: 14 }}>Go Back</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const handleSave = async () => {
+    if (!isAuthorized) {
+      Alert.alert('Authentication Required', 'Please log in to update your profile.');
+      return;
+    }
     if (!name.trim()) {
       Alert.alert('Validation Error', 'Full Name cannot be empty.');
       return;
     }
-    if (!email.trim() || !email.includes('@')) {
+    if (!isValidEmail(email)) {
       Alert.alert('Validation Error', 'Please enter a valid email address.');
       return;
     }
-    if (phone.trim().length < 10) {
-      Alert.alert('Validation Error', 'Please enter a valid 10-digit mobile number.');
+    const formattedPhone = normalizeIndianMobile(phone);
+    if (!formattedPhone) {
+      Alert.alert(
+        'Validation Error',
+        'Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.'
+      );
       return;
     }
 
     setIsSaving(true);
 
-    setTimeout(() => {
-      const formattedPhone = phone.startsWith('+91')
-        ? phone.trim()
-        : `+91 ${phone.trim()}`;
+    if (getCustomerApiUrl()) {
+      const res = await profileService.updateProfile({
+        name: name.trim(),
+        email: email.trim(),
+        phone: formattedPhone,
+        avatarUrl: selectedAvatar,
+      });
+      setIsSaving(false);
 
+      if (!res.ok) {
+        Alert.alert('Update Failed', res.message);
+        return;
+      }
+
+      updateProfile({
+        ...res.data,
+        gender,
+        dob,
+      });
+    } else if (__DEV__) {
       updateProfile({
         name: name.trim(),
         email: email.trim(),
@@ -74,20 +153,26 @@ export default function EditProfileScreen() {
         gender,
         dob,
       });
-
       setIsSaving(false);
-
+    } else {
+      setIsSaving(false);
       Alert.alert(
-        'Profile Updated',
-        'Your profile changes have been saved successfully!',
-        [
-          {
-            text: 'OK',
-            onPress: () => router.back(),
-          },
-        ]
+        'Service Unavailable',
+        'Profile update service is not configured yet.'
       );
-    }, 400);
+      return;
+    }
+
+    Alert.alert(
+      'Profile Updated',
+      'Your profile changes have been saved successfully!',
+      [
+        {
+          text: 'OK',
+          onPress: () => router.back(),
+        },
+      ]
+    );
   };
 
   return (

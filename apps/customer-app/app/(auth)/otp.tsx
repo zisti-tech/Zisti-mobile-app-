@@ -1,9 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
+  ActivityIndicator,
   View,
   Text,
   TextInput,
   TouchableOpacity,
+  ScrollView,
   StyleSheet,
   Alert,
   KeyboardAvoidingView,
@@ -15,73 +17,197 @@ import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { COLORS } from '@zisti/shared';
 import { useAuthStore } from '../../store/authStore';
+import {
+  formatCountdown,
+  getCooldownRemainingSeconds,
+  getExpiryRemainingSeconds,
+  isValidOtpCode,
+  OTP_RESEND_COOLDOWN_SECONDS,
+  sanitizeOtpInput,
+} from '../../utils/authValidation';
 
 export default function OtpVerificationScreen() {
   const router = useRouter();
   const { phone } = useLocalSearchParams<{ phone?: string }>();
-  const { tempPhone, verifyOtp, sendOtp, isLoading } = useAuthStore();
+  const { tempPhone, verifyOtp, sendOtp, otpSession, clearAuthError, isLoading } = useAuthStore();
 
-  const displayPhone = phone || tempPhone || '+91 98765 43210';
+  const displayPhone = phone || tempPhone || 'your mobile number';
 
-  const [digits, setDigits] = useState(['4', '8', '2', '1']);
-  const [timerSeconds, setTimerSeconds] = useState(30);
+  const [digits, setDigits] = useState<string[]>(['', '', '', '']);
+  const [timerSeconds, setTimerSeconds] = useState(() =>
+    otpSession.cooldownUntil
+      ? getCooldownRemainingSeconds(otpSession.cooldownUntil)
+      : OTP_RESEND_COOLDOWN_SECONDS
+  );
+  const [expirySeconds, setExpirySeconds] = useState(() =>
+    otpSession.expiresAt ? getExpiryRemainingSeconds(otpSession.expiresAt) : 0
+  );
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [canRetry, setCanRetry] = useState(false);
+  const [lastFailedAction, setLastFailedAction] = useState<'verify' | 'resend' | null>(null);
+  const [actionState, setActionState] = useState<'idle' | 'verifying' | 'resending'>('idle');
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const submittingRef = useRef(false);
 
-  const inputRefs = [
-    useRef<any>(null),
-    useRef<any>(null),
-    useRef<any>(null),
-    useRef<any>(null),
-  ];
+  const inputRefs = useRef<Array<React.ComponentRef<typeof TextInput> | null>>([
+    null,
+    null,
+    null,
+    null,
+  ]);
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      setTimerSeconds((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
+    const syncTimers = () => {
+      if (otpSession.cooldownUntil) {
+        setTimerSeconds(getCooldownRemainingSeconds(otpSession.cooldownUntil));
+      } else {
+        setTimerSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+      }
+      if (otpSession.expiresAt) {
+        setExpirySeconds(getExpiryRemainingSeconds(otpSession.expiresAt));
+      } else {
+        setExpirySeconds(0);
+      }
+    };
+
+    syncTimers();
+    const interval = setInterval(syncTimers, 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [otpSession.cooldownUntil, otpSession.expiresAt]);
 
   const handleDigitChange = (val: string, index: number) => {
+    setErrorMessage(null);
+    setCanRetry(false);
+    clearAuthError();
+
+    const cleaned = sanitizeOtpInput(val, 4);
+    if (cleaned.length > 1) {
+      const next = ['', '', '', ''];
+      for (let i = 0; i < 4; i++) {
+        next[i] = cleaned[i] || '';
+      }
+      setDigits(next);
+      const focusIdx = Math.min(cleaned.length - 1, 3);
+      inputRefs.current[focusIdx]?.focus();
+      return;
+    }
+
     const updated = [...digits];
-    updated[index] = val;
+    updated[index] = cleaned;
     setDigits(updated);
 
     // Auto-focus next input
-    if (val && index < 3) {
-      inputRefs[index + 1].current?.focus();
+    if (cleaned && index < 3) {
+      inputRefs.current[index + 1]?.focus();
     }
   };
 
-  const handleKeyPress = (e: any, index: number) => {
+  const handleKeyPress = (e: { nativeEvent: { key: string } }, index: number) => {
     if (e.nativeEvent.key === 'Backspace' && !digits[index] && index > 0) {
-      inputRefs[index - 1].current?.focus();
+      inputRefs.current[index - 1]?.focus();
     }
   };
 
   const handleVerify = async () => {
+    if (isLoading || submittingRef.current) return;
+
     const code = digits.join('');
-    if (code.length < 4) {
-      Alert.alert('Incomplete Code', 'Please enter all 4 digits of the verification code.');
+    if (!isValidOtpCode(code)) {
+      const msg = 'Please enter all 4 numeric digits of the verification code.';
+      setErrorMessage(msg);
+      setCanRetry(false);
+      Alert.alert('Incomplete Code', msg);
       return;
     }
 
-    const success = await verifyOtp(code);
-    if (success) {
-      Alert.alert('🎉 Welcome to Zisti!', 'Authentication successful.', [
-        {
-          text: 'Start Exploring',
-          onPress: () => router.replace('/(tabs)'),
-        },
-      ]);
-    } else {
-      Alert.alert('Invalid OTP', 'The code entered is incorrect. (Use demo OTP: 4821)');
+    if (otpSession.sentAt && expirySeconds === 0) {
+      const msg = 'Your OTP has expired. Please tap Resend OTP to get a new code.';
+      setErrorMessage(msg);
+      setCanRetry(false);
+      Alert.alert('OTP Expired', msg);
+      return;
+    }
+
+    submittingRef.current = true;
+    setActionState('verifying');
+    setErrorMessage(null);
+    setCanRetry(false);
+    try {
+      const res = await verifyOtp(code);
+      if (res.ok) {
+        Alert.alert('Welcome to Zisti!', 'Authentication successful.', [
+          {
+            text: 'Start Exploring',
+            onPress: () => router.replace('/(tabs)'),
+          },
+        ]);
+        return;
+      }
+
+      const msg = res.message || 'The verification code entered is incorrect.';
+      setErrorMessage(msg);
+      setCanRetry(Boolean(res.retryable));
+      setLastFailedAction(res.retryable ? 'verify' : null);
+
+      if (res.errorCode === 'INVALID_OTP') {
+        setDigits(['', '', '', '']);
+        inputRefs.current[0]?.focus();
+      }
+
+      if (res.retryable) {
+        Alert.alert('Verification Error', msg, [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Retry', onPress: () => { void handleVerify(); } },
+        ]);
+      } else if (res.errorCode === 'OTP_EXPIRED') {
+        Alert.alert('OTP Expired', msg);
+      } else {
+        Alert.alert('Invalid OTP', msg);
+      }
+    } finally {
+      submittingRef.current = false;
+      setActionState('idle');
     }
   };
 
   const handleResend = async () => {
-    if (timerSeconds === 0) {
-      await sendOtp(displayPhone);
-      setTimerSeconds(30);
-      Alert.alert('Code Resent', `A new verification code has been sent to ${displayPhone}.`);
+    if (timerSeconds > 0 || isLoading || submittingRef.current) return;
+    if (!displayPhone || displayPhone === 'your mobile number') {
+      const msg = 'Mobile number is missing. Please go back and enter your number again.';
+      setErrorMessage(msg);
+      Alert.alert('Missing Number', msg);
+      return;
+    }
+
+    submittingRef.current = true;
+    setActionState('resending');
+    setErrorMessage(null);
+    setCanRetry(false);
+    try {
+      const res = await sendOtp(displayPhone);
+      if (res.ok) {
+        setDigits(__DEV__ ? ['4', '8', '2', '1'] : ['', '', '', '']);
+        inputRefs.current[0]?.focus();
+        setTimerSeconds(OTP_RESEND_COOLDOWN_SECONDS);
+        Alert.alert('Code Resent', `A new verification code has been sent to ${displayPhone}.`);
+        return;
+      }
+
+      const msg = res.message || 'Unable to resend verification code.';
+      setErrorMessage(msg);
+      setCanRetry(Boolean(res.retryable));
+      setLastFailedAction(res.retryable ? 'resend' : null);
+      if (res.retryable) {
+        Alert.alert('Connection Issue', msg, [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Retry', onPress: () => { void handleResend(); } },
+        ]);
+      } else {
+        Alert.alert('Resend Blocked', msg);
+      }
+    } finally {
+      submittingRef.current = false;
+      setActionState('idle');
     }
   };
 
@@ -99,7 +225,11 @@ export default function OtpVerificationScreen() {
           </TouchableOpacity>
         </View>
 
-        <View style={styles.content}>
+        <ScrollView
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           {/* Header */}
           <View style={styles.header}>
             <View style={styles.iconCircle}>
@@ -115,24 +245,24 @@ export default function OtpVerificationScreen() {
             </TouchableOpacity>
           </View>
 
-          {/* Demo Hint Banner */}
-          <View style={styles.demoBanner}>
-            <Ionicons name="information-circle" size={18} color="#15803D" />
-            <Text style={styles.demoBannerText}>
-              Demo Mode: Enter OTP <Text style={{ fontWeight: '800' }}>4821</Text>
-            </Text>
-          </View>
-
           {/* 4 Digit Boxes */}
           <View style={styles.otpBoxesRow}>
             {digits.map((digit, index) => (
               <TextInput
                 key={index}
-                ref={inputRefs[index]}
-                style={[styles.digitBox, digit ? styles.digitBoxFilled : null]}
+                ref={(el) => {
+                  inputRefs.current[index] = el;
+                }}
+                style={[
+                  styles.digitBox,
+                  digit ? styles.digitBoxFilled : null,
+                  focusedIndex === index ? styles.digitBoxFocused : null,
+                ]}
                 keyboardType="number-pad"
-                maxLength={1}
+                maxLength={index === 0 ? 4 : 1}
                 value={digit}
+                onFocus={() => setFocusedIndex(index)}
+                onBlur={() => setFocusedIndex(null)}
                 onChangeText={(val) => handleDigitChange(val, index)}
                 onKeyPress={(e) => handleKeyPress(e, index)}
                 selectTextOnFocus
@@ -140,14 +270,54 @@ export default function OtpVerificationScreen() {
             ))}
           </View>
 
+          {/* OTP Expiration Info */}
+          {otpSession.sentAt && (
+            <View style={styles.expiryRow}>
+              <Ionicons
+                name={expirySeconds > 0 ? 'time-outline' : 'alert-circle-outline'}
+                size={14}
+                color={expirySeconds > 0 ? COLORS.textMuted : '#B91C1C'}
+              />
+              <Text style={[styles.expiryText, expirySeconds === 0 && styles.expiryExpiredText]}>
+                {expirySeconds > 0
+                  ? `Code expires in ${formatCountdown(expirySeconds)}`
+                  : 'OTP expired — please request a new code'}
+              </Text>
+            </View>
+          )}
+
+          {/* Inline Error & Retry Banner */}
+          {errorMessage && (
+            <View style={styles.errorBox}>
+              <Text style={styles.errorBoxText}>{errorMessage}</Text>
+              {canRetry && lastFailedAction && (
+                <TouchableOpacity
+                  onPress={() => {
+                    if (lastFailedAction === 'verify') {
+                      void handleVerify();
+                    } else {
+                      void handleResend();
+                    }
+                  }}
+                  disabled={isLoading}
+                  style={styles.retryPill}
+                >
+                  <Text style={styles.retryPillText}>Retry</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+
           {/* Resend Code Section */}
           <View style={styles.resendRow}>
-            {timerSeconds > 0 ? (
+            {actionState === 'resending' ? (
+              <Text style={styles.timerText}>Sending a new code...</Text>
+            ) : timerSeconds > 0 ? (
               <Text style={styles.timerText}>
                 Resend code in <Text style={{ fontWeight: '700', color: COLORS.textPrimary }}>{timerSeconds}s</Text>
               </Text>
             ) : (
-              <TouchableOpacity onPress={handleResend}>
+              <TouchableOpacity onPress={handleResend} disabled={isLoading}>
                 <Text style={styles.resendActionText}>Resend OTP</Text>
               </TouchableOpacity>
             )}
@@ -160,11 +330,18 @@ export default function OtpVerificationScreen() {
             activeOpacity={0.9}
             onPress={handleVerify}
           >
-            <Text style={styles.primaryBtnText}>
-              {isLoading ? 'Verifying...' : 'Verify & Proceed'}
-            </Text>
+            <View style={styles.btnContentRow}>
+              {isLoading && <ActivityIndicator size="small" color="#FFFFFF" style={{ marginRight: 8 }} />}
+              <Text style={styles.primaryBtnText}>
+                {actionState === 'verifying'
+                  ? 'Verifying...'
+                  : actionState === 'resending'
+                    ? 'Resending OTP...'
+                    : 'Verify & Proceed'}
+              </Text>
+            </View>
           </TouchableOpacity>
-        </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -188,9 +365,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   content: {
-    flex: 1,
+    flexGrow: 1,
     paddingHorizontal: 24,
     paddingTop: 16,
+    paddingBottom: 24,
   },
   header: {
     alignItems: 'center',
@@ -275,6 +453,10 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
     elevation: 2,
   },
+  digitBoxFocused: {
+    borderColor: COLORS.primary,
+    backgroundColor: '#FFFFFF',
+  },
   resendRow: {
     alignItems: 'center',
     marginBottom: 28,
@@ -303,5 +485,55 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 16,
     fontWeight: '800',
+  },
+  btnContentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  expiryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginBottom: 12,
+  },
+  expiryText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: COLORS.textMuted,
+  },
+  expiryExpiredText: {
+    color: '#B91C1C',
+  },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 14,
+    gap: 8,
+  },
+  errorBoxText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#B91C1C',
+  },
+  retryPill: {
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  retryPillText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

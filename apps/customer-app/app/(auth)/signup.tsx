@@ -1,14 +1,16 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
-  View,
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Linking,
+  Platform,
+  ScrollView,
+  StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  ScrollView,
-  StyleSheet,
-  Alert,
-  KeyboardAvoidingView,
-  Platform,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -16,33 +18,54 @@ import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { COLORS } from '@zisti/shared';
 import { useAuthStore } from '../../store/authStore';
+import { resolveLegalDocumentUrl } from '../../utils/profileHelpers';
+import {
+  isValidEmail,
+  normalizeIndianMobile,
+  sanitizePhoneDigits,
+} from '../../utils/authValidation';
 
 export default function SignUpScreen() {
   const router = useRouter();
-  const { signup, sendOtp, isLoading } = useAuthStore();
+  const { signup, sendOtp, loginAsGuest, isLoading } = useAuthStore();
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [agreedToTerms, setAgreedToTerms] = useState(true);
+  const submittingRef = useRef(false);
+  const hasConfiguredPromo = process.env.EXPO_PUBLIC_FIRST_ORDER_PROMO_ENABLED === 'true';
+  const passwordMismatch = confirmPassword.length > 0 && password !== confirmPassword;
 
   const handleSignUp = async () => {
+    if (isLoading || submittingRef.current) return;
+
     if (!name.trim()) {
       Alert.alert('Missing Name', 'Please enter your full name.');
       return;
     }
-    if (phone.trim().length < 10) {
-      Alert.alert('Invalid Number', 'Please enter a valid 10-digit mobile number.');
+    const fullPhone = normalizeIndianMobile(phone);
+    if (!fullPhone) {
+      Alert.alert(
+        'Invalid Mobile Number',
+        'Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.'
+      );
       return;
     }
-    if (!email.trim() || !email.includes('@')) {
+    if (!isValidEmail(email)) {
       Alert.alert('Invalid Email', 'Please enter a valid email address.');
       return;
     }
-    if (password.length < 4) {
-      Alert.alert('Weak Password', 'Password must be at least 4 characters long.');
+    if (password.length < 6) {
+      Alert.alert('Weak Password', 'Password must be at least 6 characters long.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      Alert.alert('Password Mismatch', 'Password and confirmation password do not match.');
       return;
     }
     if (!agreedToTerms) {
@@ -50,14 +73,33 @@ export default function SignUpScreen() {
       return;
     }
 
-    const fullPhone = `+91 ${phone.trim()}`;
-    const success = await signup(name.trim(), email.trim(), fullPhone, password);
-    if (success) {
-      await sendOtp(fullPhone, name.trim(), email.trim());
-      router.push({
-        pathname: '/(auth)/otp',
-        params: { phone: fullPhone, mode: 'signup' },
-      });
+    submittingRef.current = true;
+    try {
+      const signupRes = await signup(name.trim(), email.trim(), fullPhone, password);
+      if (!signupRes.ok) {
+        Alert.alert('Sign Up Failed', signupRes.message || 'Unable to create your account.');
+        return;
+      }
+
+      const otpRes = await sendOtp(fullPhone, name.trim(), email.trim());
+      if (otpRes.ok) {
+        router.push({
+          pathname: '/(auth)/otp',
+          params: { phone: fullPhone, mode: 'signup' },
+        });
+        return;
+      }
+
+      if (otpRes.retryable) {
+        Alert.alert('Connection Issue', otpRes.message || 'Unable to send OTP right now.', [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Retry', onPress: () => { void handleSignUp(); } },
+        ]);
+      } else {
+        Alert.alert('OTP Request Failed', otpRes.message || 'Please try again.');
+      }
+    } finally {
+      submittingRef.current = false;
     }
   };
 
@@ -73,13 +115,19 @@ export default function SignUpScreen() {
           <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
             <Ionicons name="arrow-back" size={22} color={COLORS.textPrimary} />
           </TouchableOpacity>
-          <TouchableOpacity onPress={() => router.replace('/(tabs)')}>
+          <TouchableOpacity
+            onPress={() => {
+              loginAsGuest();
+              router.replace('/(tabs)');
+            }}
+          >
             <Text style={styles.skipText}>Skip</Text>
           </TouchableOpacity>
         </View>
 
         <ScrollView
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.scrollContent}
         >
           {/* Header */}
@@ -90,16 +138,18 @@ export default function SignUpScreen() {
             </Text>
           </View>
 
-          {/* Promo Offer Card */}
-          <View style={styles.offerBadgeCard}>
-            <Text style={styles.offerBadgeIcon}>🎁</Text>
-            <View style={{ flex: 1, marginLeft: 8 }}>
-              <Text style={styles.offerBadgeTitle}>Flat 50% OFF</Text>
-              <Text style={styles.offerBadgeSub}>
-                Applied automatically on your first food order!
-              </Text>
+          {/* Promo Offer Card (only when genuinely configured) */}
+          {hasConfiguredPromo && (
+            <View style={styles.offerBadgeCard}>
+              <Text style={styles.offerBadgeIcon}>🎁</Text>
+              <View style={{ flex: 1, marginLeft: 8 }}>
+                <Text style={styles.offerBadgeTitle}>Flat 50% OFF</Text>
+                <Text style={styles.offerBadgeSub}>
+                  Applied automatically on your first food order!
+                </Text>
+              </View>
             </View>
-          </View>
+          )}
 
           {/* Form Fields */}
           <View style={styles.form}>
@@ -109,7 +159,7 @@ export default function SignUpScreen() {
               <Ionicons name="person-outline" size={18} color={COLORS.textMuted} style={styles.inputIcon} />
               <TextInput
                 style={styles.textInput}
-                placeholder="e.g. Rahul Sharma"
+                placeholder="Enter your full name"
                 placeholderTextColor={COLORS.textMuted}
                 value={name}
                 onChangeText={setName}
@@ -117,7 +167,7 @@ export default function SignUpScreen() {
             </View>
 
             {/* Mobile Number */}
-            <Text style={[styles.inputLabel, { marginTop: 14 }]}>Mobile Number</Text>
+            <Text style={[styles.inputLabel, { marginTop: 11 }]}>Mobile Number</Text>
             <View style={styles.phoneInputRow}>
               <View style={styles.countryCodeBox}>
                 <Text style={styles.flagEmoji}>🇮🇳</Text>
@@ -130,17 +180,17 @@ export default function SignUpScreen() {
                 keyboardType="phone-pad"
                 maxLength={10}
                 value={phone}
-                onChangeText={setPhone}
+                onChangeText={(text) => setPhone(sanitizePhoneDigits(text))}
               />
             </View>
 
             {/* Email Address */}
-            <Text style={[styles.inputLabel, { marginTop: 14 }]}>Email Address</Text>
+            <Text style={[styles.inputLabel, { marginTop: 11 }]}>Email Address</Text>
             <View style={styles.inputContainer}>
               <Ionicons name="mail-outline" size={18} color={COLORS.textMuted} style={styles.inputIcon} />
               <TextInput
                 style={styles.textInput}
-                placeholder="e.g. rahul@gmail.com"
+                placeholder="name@example.com"
                 placeholderTextColor={COLORS.textMuted}
                 keyboardType="email-address"
                 autoCapitalize="none"
@@ -150,7 +200,7 @@ export default function SignUpScreen() {
             </View>
 
             {/* Password */}
-            <Text style={[styles.inputLabel, { marginTop: 14 }]}>Password</Text>
+            <Text style={[styles.inputLabel, { marginTop: 11 }]}>Password</Text>
             <View style={styles.inputContainer}>
               <Ionicons name="lock-closed-outline" size={18} color={COLORS.textMuted} style={styles.inputIcon} />
               <TextInput
@@ -170,6 +220,44 @@ export default function SignUpScreen() {
               </TouchableOpacity>
             </View>
 
+            <Text style={{ fontSize: 11.5, color: COLORS.textMuted, marginTop: 4 }}>
+              Minimum 6 characters required
+            </Text>
+
+            {/* Confirm Password */}
+            <Text style={[styles.inputLabel, { marginTop: 11 }]}>Confirm Password</Text>
+            <View
+              style={[
+                styles.inputContainer,
+                passwordMismatch && { borderColor: '#DC2626' },
+              ]}
+            >
+              <Ionicons name="lock-closed-outline" size={18} color={COLORS.textMuted} style={styles.inputIcon} />
+              <TextInput
+                style={styles.textInput}
+                placeholder="Re-enter your password"
+                placeholderTextColor={COLORS.textMuted}
+                secureTextEntry={!showConfirmPassword}
+                value={confirmPassword}
+                onChangeText={setConfirmPassword}
+              />
+              <TouchableOpacity
+                onPress={() => setShowConfirmPassword(!showConfirmPassword)}
+                style={styles.eyeBtn}
+              >
+                <Ionicons
+                  name={showConfirmPassword ? 'eye-off-outline' : 'eye-outline'}
+                  size={18}
+                  color={COLORS.textMuted}
+                />
+              </TouchableOpacity>
+            </View>
+            {passwordMismatch ? (
+              <Text style={{ fontSize: 11.5, color: '#DC2626', fontWeight: '600', marginTop: 4 }}>
+                Passwords do not match
+              </Text>
+            ) : null}
+
             {/* Terms Agreement Checkbox */}
             <TouchableOpacity
               style={styles.termsRow}
@@ -180,8 +268,40 @@ export default function SignUpScreen() {
                 {agreedToTerms && <Ionicons name="checkmark" size={14} color="#FFFFFF" />}
               </View>
               <Text style={styles.termsText}>
-                I agree to Zisti's <Text style={styles.linkText}>Terms of Service</Text> and{' '}
-                <Text style={styles.linkText}>Privacy Policy</Text>
+                I agree to Zisti's{' '}
+                <Text
+                  style={styles.linkText}
+                  onPress={() => {
+                    const url = resolveLegalDocumentUrl('terms');
+                    if (url) {
+                      void Linking.openURL(url);
+                    } else {
+                      Alert.alert(
+                        'Terms of Service',
+                        'Orders may be cancelled before restaurant preparation begins. Meal Pass bonuses and Scratch & Win codes are subject to Zisti account verification.'
+                      );
+                    }
+                  }}
+                >
+                  Terms of Service
+                </Text>{' '}
+                and{' '}
+                <Text
+                  style={styles.linkText}
+                  onPress={() => {
+                    const url = resolveLegalDocumentUrl('privacy');
+                    if (url) {
+                      void Linking.openURL(url);
+                    } else {
+                      Alert.alert(
+                        'Privacy Policy',
+                        'Zisti collects only the details needed for account authentication, order delivery, and rewards.'
+                      );
+                    }
+                  }}
+                >
+                  Privacy Policy
+                </Text>
               </Text>
             </TouchableOpacity>
 
@@ -192,9 +312,12 @@ export default function SignUpScreen() {
               activeOpacity={0.9}
               onPress={handleSignUp}
             >
-              <Text style={styles.primaryBtnText}>
-                {isLoading ? 'Creating Account...' : 'Continue with OTP ➔'}
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
+                {isLoading && <ActivityIndicator size="small" color="#FFFFFF" style={{ marginRight: 8 }} />}
+                <Text style={styles.primaryBtnText}>
+                  {isLoading ? 'Sending OTP...' : 'Continue with OTP ➔'}
+                </Text>
+              </View>
             </TouchableOpacity>
           </View>
 
@@ -239,11 +362,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   scrollContent: {
-    paddingHorizontal: 24,
-    paddingTop: 10,
+    paddingHorizontal: 22,
+    paddingTop: 6,
   },
   header: {
-    marginVertical: 12,
+    marginVertical: 8,
   },
   title: {
     fontSize: 26,
