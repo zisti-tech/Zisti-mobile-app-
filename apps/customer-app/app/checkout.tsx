@@ -219,7 +219,7 @@ export default function CheckoutScreen() {
       if (paymentCheck.code === 'INSUFFICIENT_WALLET') {
         Alert.alert(
           'Insufficient Meal Pass Balance',
-          `${paymentCheck.message} Add money in Meal Pass to get 10% extra bonus!`,
+          `${paymentCheck.message} Add money to your Meal Pass wallet to continue.`,
           [
             { text: 'Open Meal Pass', onPress: () => router.push('/meal-pass') },
             { text: 'Cancel', style: 'cancel' },
@@ -272,6 +272,7 @@ export default function CheckoutScreen() {
           })),
           address: formattedAddress,
           couponCode: couponEligibility?.valid ? appliedCoupon?.code : null,
+          idempotencyKey: `chk_${restaurant.id}_${items.map((i) => `${i.menuItem.id}x${i.quantity}`).join('_')}_${Math.floor(Date.now() / 60000)}`,
         });
 
         if (!cloudRes.ok) {
@@ -527,9 +528,7 @@ export default function CheckoutScreen() {
                 key: 'WALLET' as const,
                 icon: 'wallet-outline' as const,
                 title: 'Meal Pass Wallet',
-                sub: `Balance: ${formatINR(wallet.totalBalance)} (Deposit ${formatINR(
-                  wallet.depositedBalance
-                )} + Bonus ${formatINR(wallet.bonusBalance)})`,
+                sub: `Available balance: ${formatINR(wallet.totalBalance)}`,
                 disabled: false,
               },
             ] as const

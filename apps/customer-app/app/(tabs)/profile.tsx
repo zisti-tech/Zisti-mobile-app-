@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Image,
   Linking,
@@ -28,6 +29,7 @@ import {
 } from '../../utils/profileHelpers';
 import { profileService } from '../../services/profileService';
 import { getCustomerApiUrl } from '../../utils/apiConfig';
+import { MIN_PASSWORD_LENGTH } from '../../utils/authValidation';
 
 type FeatherIconName = React.ComponentProps<typeof Feather>['name'];
 
@@ -117,7 +119,7 @@ type ActiveModalType =
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const { user, isAuthenticated, logout, updateProfile } = useAuthStore();
+  const { user, isAuthenticated, logout, updateProfile, changePassword } = useAuthStore();
 
   const isGuest = !isAuthenticated || Boolean(user?.isGuest);
   const customerId = !isGuest && user?.id ? user.id : null;
@@ -152,6 +154,43 @@ export default function ProfileScreen() {
   const [addrPhone, setAddrPhone] = useState(user?.phone || '');
   const [addrError, setAddrError] = useState<string | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
+
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+
+  const handleUpdatePassword = async () => {
+    if (isUpdatingPassword) return;
+    setPasswordError(null);
+    setPasswordSuccess(null);
+
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      setPasswordError(`New password must be at least ${MIN_PASSWORD_LENGTH} characters long.`);
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError('New password and confirm password do not match.');
+      return;
+    }
+
+    setIsUpdatingPassword(true);
+    try {
+      const res = await changePassword(newPassword);
+      if (!res.ok) {
+        setPasswordError(res.message || 'Unable to update password right now.');
+        return;
+      }
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPasswordSuccess(res.message || 'Password updated successfully.');
+    } finally {
+      setIsUpdatingPassword(false);
+    }
+  };
 
   const loadRemoteProfile = useCallback(async () => {
     if (isGuest || !getCustomerApiUrl()) return;
@@ -372,7 +411,7 @@ export default function ProfileScreen() {
             <MenuItemRow
               icon="briefcase"
               title="Zisti Wallet / Meal Pass"
-              subtitle="Get 10% extra on Meal Pass deposits"
+              subtitle="Manage your Zisti wallet balance & history"
               badge={walletBadge}
               badgeHighlight={Boolean(walletBadge)}
               onPress={() => router.push('/meal-pass')}
@@ -661,7 +700,7 @@ export default function ProfileScreen() {
                     <View style={{ flex: 1, paddingRight: 12 }}>
                       <Text style={styles.settingTitle}>Offers & Rewards Alerts</Text>
                       <Text style={styles.settingSub}>
-                        Notifications for Scratch & Win unlocks and Meal Pass bonuses
+                        Notifications for Scratch & Win unlocks and exclusive offers
                       </Text>
                     </View>
                     <Switch
@@ -670,6 +709,89 @@ export default function ProfileScreen() {
                       trackColor={{ false: '#D1D5DB', true: '#FCA5A5' }}
                       thumbColor={promoAlertsEnabled ? COLORS.primary : '#F3F4F6'}
                     />
+                  </View>
+
+                  <View style={styles.passwordSection}>
+                    <Text style={styles.modalSubheading}>Update Password</Text>
+                    {isGuest ? (
+                      <Text style={styles.settingSub}>
+                        Sign in with your Zisti account to change your password.
+                      </Text>
+                    ) : (
+                      <>
+                        <View style={styles.passwordFieldRow}>
+                          <TextInput
+                            style={styles.passwordFieldInput}
+                            placeholder={`New Password (min ${MIN_PASSWORD_LENGTH} chars)`}
+                            placeholderTextColor={COLORS.textMuted}
+                            secureTextEntry={!showNewPassword}
+                            value={newPassword}
+                            onChangeText={(t) => {
+                              setPasswordError(null);
+                              setPasswordSuccess(null);
+                              setNewPassword(t);
+                            }}
+                          />
+                          <TouchableOpacity
+                            onPress={() => setShowNewPassword((v) => !v)}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          >
+                            <Feather
+                              name={showNewPassword ? 'eye-off' : 'eye'}
+                              size={16}
+                              color={COLORS.textMuted}
+                            />
+                          </TouchableOpacity>
+                        </View>
+
+                        <View style={styles.passwordFieldRow}>
+                          <TextInput
+                            style={styles.passwordFieldInput}
+                            placeholder="Confirm New Password"
+                            placeholderTextColor={COLORS.textMuted}
+                            secureTextEntry={!showConfirmNewPassword}
+                            value={confirmNewPassword}
+                            onChangeText={(t) => {
+                              setPasswordError(null);
+                              setPasswordSuccess(null);
+                              setConfirmNewPassword(t);
+                            }}
+                          />
+                          <TouchableOpacity
+                            onPress={() => setShowConfirmNewPassword((v) => !v)}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          >
+                            <Feather
+                              name={showConfirmNewPassword ? 'eye-off' : 'eye'}
+                              size={16}
+                              color={COLORS.textMuted}
+                            />
+                          </TouchableOpacity>
+                        </View>
+
+                        {passwordError ? (
+                          <Text style={styles.modalErrorText}>{passwordError}</Text>
+                        ) : null}
+                        {passwordSuccess ? (
+                          <Text style={styles.modalSuccessText}>{passwordSuccess}</Text>
+                        ) : null}
+
+                        <TouchableOpacity
+                          style={[
+                            styles.modalPrimaryBtn,
+                            isUpdatingPassword && { opacity: 0.7 },
+                          ]}
+                          disabled={isUpdatingPassword}
+                          onPress={() => void handleUpdatePassword()}
+                        >
+                          {isUpdatingPassword ? (
+                            <ActivityIndicator size="small" color="#FFFFFF" />
+                          ) : (
+                            <Text style={styles.modalPrimaryBtnText}>Update Password</Text>
+                          )}
+                        </TouchableOpacity>
+                      </>
+                    )}
                   </View>
                 </View>
               )}
@@ -699,7 +821,7 @@ export default function ProfileScreen() {
               {activeModal === 'TERMS' && (
                 <View style={styles.modalBody}>
                   <Text style={styles.legalText}>
-                    Orders placed on Zisti may be cancelled before restaurant preparation begins. Meal Pass promotional bonuses apply only after verified payment confirmation.
+                    Orders placed on Zisti may be cancelled before restaurant preparation begins. Meal Pass wallet deposits apply only after verified payment confirmation.
                   </Text>
                   <Text style={styles.legalText}>
                     Scratch & Win reward codes are single-use and tied to the authenticated customer account.
@@ -1081,6 +1203,35 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#DC2626',
     fontWeight: '600',
+  },
+  modalSuccessText: {
+    fontSize: 12,
+    color: '#15803D',
+    fontWeight: '600',
+  },
+  passwordSection: {
+    marginTop: 8,
+    paddingTop: 12,
+    paddingBottom: 20,
+    borderTopWidth: 1,
+    borderTopColor: '#F3F4F6',
+    gap: 10,
+  },
+  passwordFieldRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    minHeight: 44,
+    backgroundColor: '#FAFAFA',
+  },
+  passwordFieldInput: {
+    flex: 1,
+    fontSize: 13,
+    color: COLORS.textPrimary,
+    paddingVertical: 8,
   },
   modalPrimaryBtn: {
     backgroundColor: COLORS.primary,

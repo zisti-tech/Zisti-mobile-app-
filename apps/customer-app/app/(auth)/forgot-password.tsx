@@ -17,40 +17,103 @@ import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { COLORS } from '@zisti/shared';
 import { useAuthStore } from '../../store/authStore';
+import {
+  isValidOtpCode,
+  MIN_PASSWORD_LENGTH,
+  normalizeIndianMobile,
+  OTP_LENGTH,
+  sanitizeOtpInput,
+  sanitizePhoneDigits,
+} from '../../utils/authValidation';
+
+type RecoveryStep = 'PHONE' | 'OTP' | 'NEW_PASSWORD';
 
 export default function ForgotPasswordScreen() {
   const router = useRouter();
-  const { requestPasswordRecovery, isLoading } = useAuthStore();
-  const [identifier, setIdentifier] = useState('');
-  const [isFocused, setIsFocused] = useState(false);
+  const { sendOtp, resetPassword, isLoading } = useAuthStore();
+
+  const [step, setStep] = useState<RecoveryStep>('PHONE');
+  const [phoneDigits, setPhoneDigits] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [focusedField, setFocusedField] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const submittingRef = useRef(false);
 
-  const handleReset = async () => {
+  const handleSendOtp = async () => {
     if (isLoading || submittingRef.current) return;
-    if (!identifier.trim()) {
-      const msg = 'Please enter your registered email or 10-digit Indian mobile number.';
+    const fullPhone = normalizeIndianMobile(phoneDigits);
+    if (!fullPhone) {
+      const msg =
+        'Please enter your registered 10-digit Indian mobile number starting with 6, 7, 8, or 9.';
       setErrorMessage(msg);
-      Alert.alert('Required', msg);
+      Alert.alert('Invalid Mobile Number', msg);
       return;
     }
 
     submittingRef.current = true;
     setErrorMessage(null);
     try {
-      const res = await requestPasswordRecovery(identifier.trim());
+      const res = await sendOtp(fullPhone);
+      if (res.ok) {
+        setStep('OTP');
+        return;
+      }
+      const msg =
+        res.message || 'Password recovery via OTP is not enabled on the server yet.';
+      setErrorMessage(msg);
+      Alert.alert('Cannot Send OTP', msg);
+    } finally {
+      submittingRef.current = false;
+    }
+  };
+
+  const handleVerifyOtpStep = () => {
+    if (isLoading || submittingRef.current) return;
+    if (!isValidOtpCode(otpCode)) {
+      const msg = `Please enter the ${OTP_LENGTH}-digit OTP sent to your mobile number.`;
+      setErrorMessage(msg);
+      Alert.alert('Invalid OTP', msg);
+      return;
+    }
+    setErrorMessage(null);
+    setStep('NEW_PASSWORD');
+  };
+
+  const handleSaveNewPassword = async () => {
+    if (isLoading || submittingRef.current) return;
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      const msg = `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`;
+      setErrorMessage(msg);
+      Alert.alert('Weak Password', msg);
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      const msg = 'New password and confirmation password do not match.';
+      setErrorMessage(msg);
+      Alert.alert('Password Mismatch', msg);
+      return;
+    }
+
+    const fullPhone = normalizeIndianMobile(phoneDigits) || undefined;
+    submittingRef.current = true;
+    setErrorMessage(null);
+    try {
+      const res = await resetPassword(otpCode, newPassword, fullPhone);
       if (res.ok) {
         Alert.alert(
-          'Reset Instructions Sent',
-          res.message || `Password recovery instructions were sent to ${identifier.trim()}.`,
-          [{ text: 'Back to Login', onPress: () => router.replace('/(auth)/login') }]
+          'Password Updated',
+          res.message || 'Your password has been updated. Please log in with your email and new password.',
+          [{ text: 'Log In', onPress: () => router.replace('/(auth)/login') }]
         );
         return;
       }
-
-      const msg = res.message || 'Password recovery service is unavailable.';
+      const msg = res.message || 'Unable to reset password right now.';
       setErrorMessage(msg);
-      Alert.alert('Cannot Send Reset Link', msg);
+      Alert.alert('Reset Failed', msg);
     } finally {
       submittingRef.current = false;
     }
@@ -64,7 +127,18 @@ export default function ForgotPasswordScreen() {
         style={{ flex: 1 }}
       >
         <View style={styles.topNav}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+          <TouchableOpacity
+            onPress={() => {
+              if (step === 'NEW_PASSWORD') {
+                setStep('OTP');
+              } else if (step === 'OTP') {
+                setStep('PHONE');
+              } else {
+                router.back();
+              }
+            }}
+            style={styles.backButton}
+          >
             <Ionicons name="arrow-back" size={20} color={COLORS.textPrimary} />
           </TouchableOpacity>
         </View>
@@ -79,38 +153,159 @@ export default function ForgotPasswordScreen() {
           </View>
           <Text style={styles.title}>Forgot Password?</Text>
           <Text style={styles.subtitle}>
-            Enter your registered email address or 10-digit mobile number and we will send recovery instructions.
+            {step === 'PHONE'
+              ? 'Enter your registered 10-digit mobile number to receive a verification OTP.'
+              : step === 'OTP'
+              ? `Enter the ${OTP_LENGTH}-digit OTP sent to +91 ${phoneDigits}.`
+              : `Create a new password (minimum ${MIN_PASSWORD_LENGTH} characters).`}
           </Text>
 
           <View style={styles.form}>
-            <Text style={styles.inputLabel}>Email or Mobile Number</Text>
-            <View
-              style={[
-                styles.inputContainer,
-                isFocused && styles.inputContainerFocused,
-                Boolean(errorMessage) && styles.inputContainerError,
-              ]}
-            >
-              <Ionicons
-                name="mail-outline"
-                size={18}
-                color={isFocused ? COLORS.primary : COLORS.textMuted}
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.textInput}
-                placeholder="name@example.com or 10-digit mobile"
-                placeholderTextColor={COLORS.textMuted}
-                autoCapitalize="none"
-                value={identifier}
-                onFocus={() => setIsFocused(true)}
-                onBlur={() => setIsFocused(false)}
-                onChangeText={(text) => {
-                  setErrorMessage(null);
-                  setIdentifier(text);
-                }}
-              />
-            </View>
+            {step === 'PHONE' ? (
+              <>
+                <Text style={styles.inputLabel}>Registered Mobile Number</Text>
+                <View style={styles.phoneRow}>
+                  <View style={styles.countryCodeBox}>
+                    <Text style={styles.countryCodeText}>+91</Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.inputContainer,
+                      { flex: 1 },
+                      focusedField === 'phone' && styles.inputContainerFocused,
+                      Boolean(errorMessage) && styles.inputContainerError,
+                    ]}
+                  >
+                    <TextInput
+                      style={styles.textInput}
+                      placeholder="10-digit mobile number"
+                      placeholderTextColor={COLORS.textMuted}
+                      keyboardType="phone-pad"
+                      maxLength={10}
+                      value={phoneDigits}
+                      onFocus={() => setFocusedField('phone')}
+                      onBlur={() => setFocusedField(null)}
+                      onChangeText={(text) => {
+                        setErrorMessage(null);
+                        setPhoneDigits(sanitizePhoneDigits(text));
+                      }}
+                    />
+                  </View>
+                </View>
+              </>
+            ) : step === 'OTP' ? (
+              <>
+                <Text style={styles.inputLabel}>Verification OTP</Text>
+                <View
+                  style={[
+                    styles.inputContainer,
+                    focusedField === 'otp' && styles.inputContainerFocused,
+                    Boolean(errorMessage) && styles.inputContainerError,
+                  ]}
+                >
+                  <Ionicons
+                    name="shield-checkmark-outline"
+                    size={18}
+                    color={focusedField === 'otp' ? COLORS.primary : COLORS.textMuted}
+                    style={styles.inputIcon}
+                  />
+                  <TextInput
+                    style={styles.textInput}
+                    placeholder={`Enter ${OTP_LENGTH}-digit OTP`}
+                    placeholderTextColor={COLORS.textMuted}
+                    keyboardType="number-pad"
+                    maxLength={OTP_LENGTH}
+                    value={otpCode}
+                    onFocus={() => setFocusedField('otp')}
+                    onBlur={() => setFocusedField(null)}
+                    onChangeText={(text) => {
+                      setErrorMessage(null);
+                      setOtpCode(sanitizeOtpInput(text, OTP_LENGTH));
+                    }}
+                  />
+                </View>
+              </>
+            ) : (
+              <>
+                <Text style={styles.inputLabel}>New Password</Text>
+                <View
+                  style={[
+                    styles.inputContainer,
+                    focusedField === 'pw' && styles.inputContainerFocused,
+                    Boolean(errorMessage) && styles.inputContainerError,
+                  ]}
+                >
+                  <Ionicons
+                    name="lock-closed-outline"
+                    size={18}
+                    color={focusedField === 'pw' ? COLORS.primary : COLORS.textMuted}
+                    style={styles.inputIcon}
+                  />
+                  <TextInput
+                    style={styles.textInput}
+                    placeholder={`Minimum ${MIN_PASSWORD_LENGTH} characters`}
+                    placeholderTextColor={COLORS.textMuted}
+                    secureTextEntry={!showNewPassword}
+                    value={newPassword}
+                    onFocus={() => setFocusedField('pw')}
+                    onBlur={() => setFocusedField(null)}
+                    onChangeText={(text) => {
+                      setErrorMessage(null);
+                      setNewPassword(text);
+                    }}
+                  />
+                  <TouchableOpacity
+                    onPress={() => setShowNewPassword((v) => !v)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Ionicons
+                      name={showNewPassword ? 'eye-off-outline' : 'eye-outline'}
+                      size={18}
+                      color={COLORS.textMuted}
+                    />
+                  </TouchableOpacity>
+                </View>
+
+                <Text style={[styles.inputLabel, { marginTop: 10 }]}>Confirm New Password</Text>
+                <View
+                  style={[
+                    styles.inputContainer,
+                    focusedField === 'cpw' && styles.inputContainerFocused,
+                    Boolean(errorMessage) && styles.inputContainerError,
+                  ]}
+                >
+                  <Ionicons
+                    name="lock-closed-outline"
+                    size={18}
+                    color={focusedField === 'cpw' ? COLORS.primary : COLORS.textMuted}
+                    style={styles.inputIcon}
+                  />
+                  <TextInput
+                    style={styles.textInput}
+                    placeholder="Re-enter new password"
+                    placeholderTextColor={COLORS.textMuted}
+                    secureTextEntry={!showConfirmPassword}
+                    value={confirmPassword}
+                    onFocus={() => setFocusedField('cpw')}
+                    onBlur={() => setFocusedField(null)}
+                    onChangeText={(text) => {
+                      setErrorMessage(null);
+                      setConfirmPassword(text);
+                    }}
+                  />
+                  <TouchableOpacity
+                    onPress={() => setShowConfirmPassword((v) => !v)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Ionicons
+                      name={showConfirmPassword ? 'eye-off-outline' : 'eye-outline'}
+                      size={18}
+                      color={COLORS.textMuted}
+                    />
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
 
             {errorMessage ? (
               <View style={styles.errorBanner}>
@@ -123,12 +318,26 @@ export default function ForgotPasswordScreen() {
               style={[styles.primaryBtn, isLoading && { opacity: 0.7 }]}
               disabled={isLoading}
               activeOpacity={0.9}
-              onPress={() => void handleReset()}
+              onPress={() => {
+                if (step === 'PHONE') {
+                  void handleSendOtp();
+                } else if (step === 'OTP') {
+                  handleVerifyOtpStep();
+                } else {
+                  void handleSaveNewPassword();
+                }
+              }}
             >
               {isLoading ? (
                 <ActivityIndicator size="small" color="#FFFFFF" />
               ) : (
-                <Text style={styles.primaryBtnText}>Send Reset Link</Text>
+                <Text style={styles.primaryBtnText}>
+                  {step === 'PHONE'
+                    ? 'Send OTP'
+                    : step === 'OTP'
+                    ? 'Verify OTP'
+                    : 'Save New Password'}
+                </Text>
               )}
             </TouchableOpacity>
 
@@ -199,6 +408,24 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.textPrimary,
     marginBottom: 4,
+  },
+  phoneRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  countryCodeBox: {
+    backgroundColor: '#F9FAFB',
+    borderWidth: 1.5,
+    borderColor: '#E5E7EB',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    minHeight: 48,
+    justifyContent: 'center',
+  },
+  countryCodeText: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
   },
   inputContainer: {
     flexDirection: 'row',

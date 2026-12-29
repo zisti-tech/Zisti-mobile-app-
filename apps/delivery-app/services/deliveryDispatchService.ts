@@ -30,6 +30,8 @@ export interface CloudRiderOrderRecord {
     address?: string | null;
     lat?: number | null;
     lng?: number | null;
+    latitude?: number | null;
+    longitude?: number | null;
   } | null;
   user?: {
     id?: string;
@@ -45,8 +47,8 @@ export function getDeliveryDispatchApiBaseUrl(): string {
 export function mapCloudOrderToDeliveryOffer(
   raw: CloudRiderOrderRecord,
 ): DeliveryOffer {
-  const restLat = raw.restaurant?.lat;
-  const restLng = raw.restaurant?.lng;
+  const restLat = raw.restaurant?.lat ?? raw.restaurant?.latitude;
+  const restLng = raw.restaurant?.lng ?? raw.restaurant?.longitude;
   const payout = Number(raw.deliveryFee ?? 0);
   return {
     id: raw.id,
@@ -91,8 +93,8 @@ export function mapCloudStatusToTaskStatus(
 export function mapCloudOrderToActiveDelivery(
   raw: CloudRiderOrderRecord,
 ): ActiveDeliveryTask {
-  const restLat = raw.restaurant?.lat;
-  const restLng = raw.restaurant?.lng;
+  const restLat = raw.restaurant?.lat ?? raw.restaurant?.latitude;
+  const restLng = raw.restaurant?.lng ?? raw.restaurant?.longitude;
   return {
     orderId: raw.id,
     customerName: raw.user?.name?.trim() || 'Customer',
@@ -115,6 +117,7 @@ function isTerminalOrderStatus(rawStatus?: string | null): boolean {
     s === 'COMPLETED' ||
     s === 'CANCELLED' ||
     s === 'REJECTED' ||
+    s === 'EXPIRED' ||
     s === 'FAILED'
   );
 }

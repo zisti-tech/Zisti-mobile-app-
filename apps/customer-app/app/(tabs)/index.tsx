@@ -53,7 +53,7 @@ const PACKAGE_CAROUSEL_ITEMS: PackageCarouselItem[] = [
   {
     key: 'mealpass',
     title: 'Meal Pass\nWallet',
-    tag: '+10% Extra',
+    tag: 'Quick Pay',
     icon: 'wallet-outline',
     route: '/meal-pass',
     tint: '#ECFDF5',

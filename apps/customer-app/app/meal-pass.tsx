@@ -26,8 +26,6 @@ export default function MealPassScreen() {
 
   const [amountInput, setAmountInput] = useState('100');
   const parsedAmount = Math.max(0, Number(amountInput) || 0);
-  const previewBonus = Math.round(parsedAmount * 0.1 * 100) / 100;
-  const previewTotal = parsedAmount + previewBonus;
 
   const handleDeposit = (paymentStatus: 'SUCCESS' | 'FAILED' | 'CANCELLED') => {
     if (parsedAmount <= 0) {
@@ -47,12 +45,12 @@ export default function MealPassScreen() {
     if (res.credited) {
       Alert.alert(
         'Meal Pass Credited!',
-        `Deposited ${formatINR(res.depositedAmount)} + 10% Bonus (${formatINR(res.bonusCredited)}) = ${formatINR(res.depositedAmount + res.bonusCredited)} added to your wallet.`
+        `${formatINR(res.depositedAmount)} has been added to your wallet.`
       );
     } else {
       Alert.alert(
         `Payment ${res.status}`,
-        'No wallet balance or promotional bonus was credited.'
+        'No wallet balance was credited.'
       );
     }
   };
@@ -73,32 +71,15 @@ export default function MealPassScreen() {
         <View style={styles.balanceCard}>
           <View style={styles.balanceHeaderRow}>
             <Text style={styles.balanceLabel}>TOTAL AVAILABLE BALANCE</Text>
-            <View style={styles.offerPill}>
-              <Text style={styles.offerPillText}>10% EXTRA BONUS</Text>
-            </View>
           </View>
           <Text style={styles.totalAmount}>{formatINR(wallet.totalBalance)}</Text>
-
-          <View style={styles.splitRow}>
-            <View style={styles.splitCol}>
-              <Text style={styles.splitLabel}>Deposited Funds</Text>
-              <Text style={styles.splitValue}>{formatINR(wallet.depositedBalance)}</Text>
-            </View>
-            <View style={styles.splitDivider} />
-            <View style={styles.splitCol}>
-              <Text style={styles.splitLabel}>Promotional 10% Bonus</Text>
-              <Text style={[styles.splitValue, { color: '#FDE68A' }]}>
-                {formatINR(wallet.bonusBalance)}
-              </Text>
-            </View>
-          </View>
         </View>
 
-        {/* Offer Callout */}
+        {/* Wallet Info Callout */}
         <View style={styles.promoBanner}>
-          <Ionicons name="sparkles" size={20} color="#15803D" />
+          <Ionicons name="wallet-outline" size={20} color="#15803D" />
           <Text style={styles.promoText}>
-            Deposit ₹100 → Get ₹10 Extra → Total ₹110. Use your Meal Pass wallet on any Zisti food order!
+            Use your Meal Pass wallet for quick, seamless checkout on any Zisti food order!
           </Text>
         </View>
 
@@ -118,9 +99,6 @@ export default function MealPassScreen() {
                   <Text style={[styles.presetAmount, isSelected && { color: COLORS.primary }]}>
                     {formatINR(preset.deposit)}
                   </Text>
-                  <Text style={styles.presetBonus}>
-                    +{formatINR(preset.bonus)} Extra → {formatINR(preset.total)}
-                  </Text>
                 </TouchableOpacity>
               );
             })}
@@ -139,21 +117,13 @@ export default function MealPassScreen() {
           {/* Live Credit Breakdown */}
           <View style={styles.breakdownBox}>
             <View style={styles.breakdownRow}>
-              <Text style={styles.breakdownLabel}>Customer Deposit</Text>
+              <Text style={styles.breakdownLabel}>Deposit Amount</Text>
               <Text style={styles.breakdownValue}>{formatINR(parsedAmount)}</Text>
-            </View>
-            <View style={styles.breakdownRow}>
-              <Text style={[styles.breakdownLabel, { color: COLORS.success }]}>
-                10% Meal Pass Bonus
-              </Text>
-              <Text style={[styles.breakdownValue, { color: COLORS.success }]}>
-                +{formatINR(previewBonus)}
-              </Text>
             </View>
             <View style={styles.divider} />
             <View style={styles.breakdownRow}>
               <Text style={styles.breakdownTotalLabel}>Total Wallet Credit</Text>
-              <Text style={styles.breakdownTotalValue}>{formatINR(previewTotal)}</Text>
+              <Text style={styles.breakdownTotalValue}>{formatINR(parsedAmount)}</Text>
             </View>
           </View>
 
@@ -163,7 +133,7 @@ export default function MealPassScreen() {
             onPress={() => handleDeposit('SUCCESS')}
           >
             <Text style={styles.payBtnText}>
-              Pay {formatINR(parsedAmount)} & Get {formatINR(previewTotal)}
+              Add {formatINR(parsedAmount)} to Wallet
             </Text>
           </TouchableOpacity>
 
@@ -190,13 +160,12 @@ export default function MealPassScreen() {
           <Text style={styles.sectionTitle}>Wallet Ledger & History</Text>
           {wallet.transactions.length === 0 ? (
             <Text style={styles.emptyText}>
-              No transactions yet. Add money above to get an instant 10% bonus!
+              No transactions yet. Add money above to get started!
             </Text>
           ) : (
             <View style={styles.ledgerList}>
               {wallet.transactions.map((txn) => {
                 const isDebit = txn.type === 'ORDER_DEBIT';
-                const isBonus = txn.type === 'BONUS_10_PERCENT';
                 const isSuccess = txn.status === 'SUCCESS';
                 return (
                   <View key={txn.id} style={styles.txnRow}>
@@ -227,11 +196,11 @@ export default function MealPassScreen() {
                         style={[
                           styles.txnStatus,
                           isSuccess
-                            ? { color: isBonus ? '#15803D' : COLORS.textSecondary }
+                            ? { color: COLORS.textSecondary }
                             : { color: '#DC2626' },
                         ]}
                       >
-                        {isBonus ? '10% BONUS' : txn.status}
+                        {txn.status}
                       </Text>
                     </View>
                   </View>

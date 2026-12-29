@@ -58,7 +58,11 @@ export default function RewardsScreen() {
   const allCards = getCards(customerId);
   const rewardCodes = getRewardCodes(customerId);
 
-  const handleScratch = async (cardId: string) => {
+  const handleScratch = async (cardId: string): Promise<boolean> => {
+    if (apiConfigured && !isSignedIn) {
+      Alert.alert('Sign In Required', 'Please sign in with your Zisti account to claim Scratch & Win rewards.');
+      return false;
+    }
     const res = apiConfigured
       ? await claimCloudScratchCard(customerId, cardId)
       : scratchCard(customerId, cardId);
@@ -67,9 +71,12 @@ export default function RewardsScreen() {
         '🎉 Code Revealed!',
         `Your unique reward code is ${res.rewardCode.code} (Flat ₹${res.rewardCode.discountAmount} OFF). Saved to My Coupons!`
       );
-    } else if (res.error) {
+      return true;
+    }
+    if (res.error) {
       Alert.alert('Cannot Scratch', res.error);
     }
+    return false;
   };
 
   const handleRedeem = (code: string) => {
@@ -192,15 +199,46 @@ export default function RewardsScreen() {
         ) : null}
 
         {/* Active 4-Piece Puzzle / Scratch Card */}
-        <ScratchPuzzleCard
-          key={currentCard.id}
-          card={currentCard}
-          onScratch={handleScratch}
-          onRedeem={handleRedeem}
-          onApplyToCart={handleApplyToCart}
-          onScratchStart={() => setScrollEnabled(false)}
-          onScratchEnd={() => setScrollEnabled(true)}
-        />
+        {apiConfigured && !isSignedIn ? (
+          <View style={styles.sectionCard}>
+            <Text style={styles.sectionTitle}>Sign In to Unlock Scratch & Win</Text>
+            <Text style={styles.sectionSub}>
+              Place 4 qualifying ₹200+ orders while signed in to unlock and scratch reward cards.
+            </Text>
+            <TouchableOpacity
+              onPress={() => router.push('/(auth)/login')}
+              style={{
+                marginTop: 12,
+                backgroundColor: COLORS.primary,
+                paddingHorizontal: 18,
+                paddingVertical: 11,
+                borderRadius: 10,
+                alignSelf: 'flex-start',
+              }}
+            >
+              <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13.5 }}>
+                Log In to View Rewards
+              </Text>
+            </TouchableOpacity>
+          </View>
+        ) : currentCard ? (
+          <ScratchPuzzleCard
+            key={currentCard.id}
+            card={currentCard}
+            onScratch={handleScratch}
+            onRedeem={handleRedeem}
+            onApplyToCart={handleApplyToCart}
+            onScratchStart={() => setScrollEnabled(false)}
+            onScratchEnd={() => setScrollEnabled(true)}
+          />
+        ) : !isLoadingRewards && !rewardsError ? (
+          <View style={styles.sectionCard}>
+            <Text style={styles.sectionTitle}>No Active Scratch Card</Text>
+            <Text style={styles.sectionSub}>
+              Place ₹200+ orders to start unlocking your 4-piece Scratch & Win puzzle.
+            </Text>
+          </View>
+        ) : null}
 
         {/* My Coupons & Reward Codes Section */}
         <View style={styles.sectionCard}>

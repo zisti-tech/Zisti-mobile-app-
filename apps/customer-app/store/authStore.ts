@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   AuthActionResult,
+  MIN_PASSWORD_LENGTH,
   OtpSessionState,
   canRequestOtp,
   createEmptyOtpSession,
@@ -47,6 +48,12 @@ interface AuthState {
   refreshSession: () => Promise<AuthActionResult>;
   fetchProfile: () => Promise<AuthActionResult>;
   loginWithCredentials: (identifier: string, password: string) => Promise<AuthActionResult>;
+  loginWithGoogle: (credential: string) => Promise<AuthActionResult>;
+  loginWithApple: (params: {
+    identityToken: string;
+    nonce?: string;
+    fullName?: string;
+  }) => Promise<AuthActionResult>;
   sendOtp: (phone: string, name?: string, email?: string) => Promise<AuthActionResult>;
   verifyOtp: (otp: string) => Promise<AuthActionResult>;
   signup: (
@@ -56,7 +63,12 @@ interface AuthState {
     password: string
   ) => Promise<AuthActionResult>;
   requestPasswordRecovery: (identifier: string) => Promise<AuthActionResult>;
-  resetPassword: (tokenOrOtp: string, newPassword: string) => Promise<AuthActionResult>;
+  resetPassword: (
+    tokenOrOtp: string,
+    newPassword: string,
+    phone?: string
+  ) => Promise<AuthActionResult>;
+  changePassword: (newPassword: string) => Promise<AuthActionResult>;
   loginAsGuest: () => void;
   logout: () => void;
   updateProfile: (updates: Partial<CustomerUser>) => boolean;
@@ -217,8 +229,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({ authError: msg });
       return { ok: false, errorCode: 'INVALID_EMAIL', message: msg };
     }
-    if (password.length < 6) {
-      const msg = 'Password must be at least 6 characters long.';
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      const msg = `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`;
       set({ authError: msg });
       return { ok: false, errorCode: 'INVALID_PASSWORD', message: msg };
     }
@@ -238,6 +250,126 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         message: res.message,
         retryable: res.retryable,
       };
+    }
+
+    const loggedUser: CustomerUser = {
+      ...res.data.user,
+      isGuest: false,
+    };
+
+    await saveAuthSession({
+      accessToken: res.data.accessToken,
+      refreshToken: res.data.refreshToken,
+      expiresAt: res.data.expiresAt,
+      user: loggedUser,
+    });
+
+    set({
+      user: loggedUser,
+      accessToken: res.data.accessToken,
+      refreshToken: res.data.refreshToken ?? null,
+      isAuthenticated: true,
+      isLoading: false,
+      authError: null,
+    });
+    return { ok: true };
+  },
+
+  loginWithGoogle: async (credential) => {
+    if (get().isLoading) {
+      return {
+        ok: false,
+        errorCode: 'REQUEST_IN_PROGRESS',
+        message: 'Sign-in is already in progress.',
+      };
+    }
+
+    const trimmed = credential.trim();
+    if (!trimmed) {
+      const msg = 'Google authentication token is missing.';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'UNAUTHORIZED', message: msg };
+    }
+
+    set({ isLoading: true, authError: null });
+    const res = await authService.loginWithGoogle({ credential: trimmed });
+    if (!res.ok) {
+      set({ isLoading: false, authError: res.message });
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: res.message,
+        retryable: res.retryable,
+      };
+    }
+
+    const rawRole = res.data.role || (res.data.user as CustomerUser & { role?: string }).role;
+    if (rawRole && rawRole.toUpperCase() !== 'CUSTOMER') {
+      const msg = 'Google Sign-In is only available for Customer accounts.';
+      set({ isLoading: false, authError: msg });
+      return { ok: false, errorCode: 'UNAUTHORIZED', message: msg };
+    }
+
+    const loggedUser: CustomerUser = {
+      ...res.data.user,
+      isGuest: false,
+    };
+
+    await saveAuthSession({
+      accessToken: res.data.accessToken,
+      refreshToken: res.data.refreshToken,
+      expiresAt: res.data.expiresAt,
+      user: loggedUser,
+    });
+
+    set({
+      user: loggedUser,
+      accessToken: res.data.accessToken,
+      refreshToken: res.data.refreshToken ?? null,
+      isAuthenticated: true,
+      isLoading: false,
+      authError: null,
+    });
+    return { ok: true };
+  },
+
+  loginWithApple: async (params) => {
+    if (get().isLoading) {
+      return {
+        ok: false,
+        errorCode: 'REQUEST_IN_PROGRESS',
+        message: 'Sign-in is already in progress.',
+      };
+    }
+
+    const identityToken = params.identityToken.trim();
+    if (!identityToken) {
+      const msg = 'Apple identity token is missing.';
+      set({ authError: msg });
+      return { ok: false, errorCode: 'UNAUTHORIZED', message: msg };
+    }
+
+    set({ isLoading: true, authError: null });
+    const res = await authService.loginWithApple({
+      identityToken,
+      nonce: params.nonce,
+      fullName: params.fullName,
+    });
+    if (!res.ok) {
+      set({ isLoading: false, authError: res.message });
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: res.message,
+        retryable: res.retryable,
+      };
+    }
+
+    const rawRole = res.data.role || (res.data.user as CustomerUser & { role?: string }).role;
+    if (rawRole && rawRole.toUpperCase() !== 'CUSTOMER') {
+      const msg = 'Apple Sign-In is only available for Customer accounts.';
+      set({ isLoading: false, authError: msg });
+      return { ok: false, errorCode: 'UNAUTHORIZED', message: msg };
     }
 
     const loggedUser: CustomerUser = {
@@ -433,8 +565,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({ authError: msg });
       return { ok: false, errorCode: 'INVALID_EMAIL', message: msg };
     }
-    if (password.length < 6) {
-      const msg = 'Password must be at least 6 characters long.';
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      const msg = `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`;
       set({ authError: msg });
       return { ok: false, errorCode: 'INVALID_PASSWORD', message: msg };
     }
@@ -458,6 +590,32 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       };
     }
 
+    const registeredUser: CustomerUser | null =
+      res.data?.accessToken && res.data?.user?.id
+        ? { ...res.data.user, isGuest: false }
+        : null;
+
+    if (registeredUser && !res.data.requiresOtp) {
+      await saveAuthSession({
+        accessToken: res.data.accessToken,
+        refreshToken: res.data.refreshToken,
+        expiresAt: res.data.expiresAt,
+        user: registeredUser,
+      });
+      set({
+        user: registeredUser,
+        accessToken: res.data.accessToken,
+        refreshToken: res.data.refreshToken ?? null,
+        isAuthenticated: true,
+        tempName: trimmedName,
+        tempEmail: trimmedEmail,
+        tempPhone: normalizedPhone,
+        isLoading: false,
+        authError: null,
+      });
+      return { ok: true, requiresOtp: false };
+    }
+
     set({
       tempName: trimmedName,
       tempEmail: trimmedEmail,
@@ -465,7 +623,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       isLoading: false,
       authError: null,
     });
-    return { ok: true };
+    return { ok: true, requiresOtp: Boolean(res.data?.requiresOtp) };
   },
 
   requestPasswordRecovery: async (identifier) => {
@@ -500,12 +658,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     return { ok: true, message: res.message };
   },
 
-  resetPassword: async (tokenOrOtp, newPassword) => {
-    if (!tokenOrOtp.trim() || newPassword.length < 6) {
+  resetPassword: async (tokenOrOtp, newPassword, phone) => {
+    if (!tokenOrOtp.trim() || newPassword.length < MIN_PASSWORD_LENGTH) {
       return {
         ok: false,
         errorCode: 'INVALID_PASSWORD',
-        message: 'Please enter a valid reset code and a password of at least 6 characters.',
+        message: `Please enter a valid OTP and a password of at least ${MIN_PASSWORD_LENGTH} characters.`,
       };
     }
 
@@ -513,6 +671,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const res = await authService.resetPassword({
       tokenOrOtp: tokenOrOtp.trim(),
       newPassword,
+      ...(phone ? { phone } : {}),
     });
     set({ isLoading: false, authError: res.ok ? null : res.message });
 
@@ -525,6 +684,42 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       };
     }
     return { ok: true, message: res.message };
+  },
+
+  changePassword: async (newPassword) => {
+    const token = get().accessToken;
+    const user = get().user;
+    if (!token || !get().isAuthenticated || !user || user.isGuest) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_PASSWORD',
+        message: 'Please sign in with your Zisti account to update your password.',
+      };
+    }
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_PASSWORD',
+        message: `New password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
+      };
+    }
+
+    set({ isLoading: true, authError: null });
+    const res = await authService.updatePassword({
+      accessToken: token,
+      newPassword,
+    });
+    set({ isLoading: false, authError: res.ok ? null : res.message });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: res.message,
+        retryable: res.retryable,
+      };
+    }
+    return { ok: true, message: res.message || 'Password updated successfully.' };
   },
 
   loginAsGuest: () => {

@@ -166,7 +166,7 @@ export const restaurantOrderService = {
   async updateOrderStatus(
     accessToken: string,
     orderId: string,
-    status: 'ACCEPTED' | 'PREPARING' | 'READY_FOR_PICKUP' | 'CANCELLED',
+    status: 'ACCEPTED' | 'PREPARING' | 'READY_FOR_PICKUP' | 'OUT_FOR_DELIVERY' | 'CANCELLED',
     reason?: string,
   ): Promise<RestaurantAuthResult<RestaurantPartnerOrder>> {
     const body: Record<string, unknown> = { status };

@@ -22,7 +22,8 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#E23744"
       },
-      "package": "com.zisti.restaurant"
+      "package": "com.zisti.restaurant",
+      "versionCode": 4
     },
     "plugins": [
       "expo-router",

@@ -126,26 +126,36 @@ export const useRewardsStore = create<RewardsState>((set, get) => ({
   loadCloudScratchState: async (customerId: string) => {
     if (!getCustomerApiUrl() || !customerId || customerId === 'guest') return;
     set({ isLoadingRewards: true, rewardsError: null });
-    const res = await scratchService.fetchCurrent(customerId);
-    if (!res.ok) {
-      set({ isLoadingRewards: false, rewardsError: res.message });
-      return;
-    }
-    set((state) => {
-      const nextCodes = { ...state.rewardCodes };
-      for (const rc of res.data.rewardCodes) {
-        if (rc.code) nextCodes[rc.code] = rc;
+    try {
+      const res = await scratchService.fetchCurrent(customerId);
+      if (!res.ok) {
+        set({ isLoadingRewards: false, rewardsError: res.message });
+        return;
       }
-      return {
-        cardsByCustomer: {
-          ...state.cardsByCustomer,
-          [customerId]: res.data.cards,
-        },
-        rewardCodes: nextCodes,
+      set((state) => {
+        const nextCodes = { ...state.rewardCodes };
+        for (const rc of res.data.rewardCodes) {
+          if (rc.code) nextCodes[rc.code] = rc;
+        }
+        return {
+          cardsByCustomer: {
+            ...state.cardsByCustomer,
+            [customerId]: res.data.cards,
+          },
+          rewardCodes: nextCodes,
+          isLoadingRewards: false,
+          rewardsError: null,
+        };
+      });
+    } catch (err) {
+      set({
         isLoadingRewards: false,
-        rewardsError: null,
-      };
-    });
+        rewardsError:
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to load Scratch & Win rewards right now.',
+      });
+    }
   },
 
   claimCloudScratchCard: async (customerId: string, cardId: string) => {
@@ -159,34 +169,49 @@ export const useRewardsStore = create<RewardsState>((set, get) => ({
       isClaimingReward: true,
     }));
 
-    const res = await scratchService.claimCard({ customerId, cardId });
+    try {
+      const res = await scratchService.claimCard({ customerId, cardId });
 
-    if (!res.ok) {
+      if (!res.ok) {
+        set((s) => {
+          const locks = { ...s.inFlightLocks };
+          delete locks[lockKey];
+          return { inFlightLocks: locks, isClaimingReward: false };
+        });
+        return { success: false, error: res.message };
+      }
+
+      const rewardCode = res.data.rewardCode;
+      set((s) => {
+        const locks = { ...s.inFlightLocks };
+        delete locks[lockKey];
+        const existingCards = s.cardsByCustomer[customerId] || [];
+        const updatedCards = existingCards.map((c) =>
+          c.id === cardId ? { ...c, status: 'AVAILABLE' as const, rewardCode } : c
+        );
+        return {
+          cardsByCustomer: { ...s.cardsByCustomer, [customerId]: updatedCards },
+          rewardCodes: { ...s.rewardCodes, [rewardCode.code]: rewardCode },
+          inFlightLocks: locks,
+          isClaimingReward: false,
+        };
+      });
+
+      return { success: true, rewardCode };
+    } catch (err) {
       set((s) => {
         const locks = { ...s.inFlightLocks };
         delete locks[lockKey];
         return { inFlightLocks: locks, isClaimingReward: false };
       });
-      return { success: false, error: res.message };
-    }
-
-    const rewardCode = res.data.rewardCode;
-    set((s) => {
-      const locks = { ...s.inFlightLocks };
-      delete locks[lockKey];
-      const existingCards = s.cardsByCustomer[customerId] || [];
-      const updatedCards = existingCards.map((c) =>
-        c.id === cardId ? { ...c, status: 'AVAILABLE' as const, rewardCode } : c
-      );
       return {
-        cardsByCustomer: { ...s.cardsByCustomer, [customerId]: updatedCards },
-        rewardCodes: { ...s.rewardCodes, [rewardCode.code]: rewardCode },
-        inFlightLocks: locks,
-        isClaimingReward: false,
+        success: false,
+        error:
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to claim scratch reward right now.',
       };
-    });
-
-    return { success: true, rewardCode };
+    }
   },
 
   ensureCustomer: (customerId: string) => {
@@ -215,7 +240,9 @@ export const useRewardsStore = create<RewardsState>((set, get) => ({
 
   getCurrentCard: (customerId: string) => {
     const cid = customerId && customerId !== 'guest' ? customerId : SEEDED_CUSTOMER;
-    const cards = get().cardsByCustomer[cid] || get().cardsByCustomer[SEEDED_CUSTOMER] || EMPTY_CARDS;
+    const cards =
+      get().cardsByCustomer[cid] ??
+      (getCustomerApiUrl() ? EMPTY_CARDS : get().cardsByCustomer[SEEDED_CUSTOMER] || EMPTY_CARDS);
     return (
       cards.find((c) => c.status === 'LOCKED' || c.status === 'READY_TO_SCRATCH') ||
       cards[cards.length - 1]

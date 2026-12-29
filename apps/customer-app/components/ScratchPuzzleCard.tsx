@@ -112,7 +112,7 @@ const BURST_PARTICLES = [
 
 interface Props {
   card: ScratchCard;
-  onScratch: (cardId: string) => void;
+  onScratch: (cardId: string) => boolean | void | Promise<boolean | void>;
   onRedeem?: (code: string) => void;
   onApplyToCart?: (code: string) => void;
   onScratchStart?: () => void;
@@ -375,12 +375,31 @@ export const ScratchPuzzleCard: React.FC<Props> = ({
     };
   }, [card.status, nextPulse, glowPulse, shimmerAnim, revealScale, badgeFloat]);
 
+  const padViewRef = useRef<React.ComponentRef<typeof View> | null>(null);
+  const padWindowOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const onScratchRef = useRef(onScratch);
+  const onScratchStartRef = useRef(onScratchStart);
+  const onScratchEndRef = useRef(onScratchEnd);
+  onScratchRef.current = onScratch;
+  onScratchStartRef.current = onScratchStart;
+  onScratchEndRef.current = onScratchEnd;
+
+  const resetFoilState = () => {
+    completedScratchRef.current = false;
+    scratchedSetRef.current = new Set();
+    setScratchedCount(0);
+    setSparkleVisible(false);
+    foilOverlayOpacity.setValue(1);
+    tileOpacities.forEach((o) => o.setValue(1));
+    tileScales.forEach((s) => s.setValue(1));
+  };
+
   const finishScratchReveal = () => {
     if (completedScratchRef.current) return;
     completedScratchRef.current = true;
     setSparkleVisible(true);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    onScratchEnd?.();
+    onScratchEndRef.current?.();
 
     Animated.parallel([
       Animated.timing(foilOverlayOpacity, {
@@ -395,9 +414,16 @@ export const ScratchPuzzleCard: React.FC<Props> = ({
           useNativeDriver: true,
         })
       ),
-    ]).start(() => {
+    ]).start(async () => {
       setSparkleVisible(false);
-      onScratch(card.id);
+      try {
+        const result = await onScratchRef.current(card.id);
+        if (result === false) {
+          resetFoilState();
+        }
+      } catch {
+        resetFoilState();
+      }
     });
   };
 
@@ -451,19 +477,31 @@ export const ScratchPuzzleCard: React.FC<Props> = ({
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => card.status === 'READY_TO_SCRATCH',
+        onStartShouldSetPanResponderCapture: () => card.status === 'READY_TO_SCRATCH',
         onMoveShouldSetPanResponder: () => card.status === 'READY_TO_SCRATCH',
+        onMoveShouldSetPanResponderCapture: () => card.status === 'READY_TO_SCRATCH',
+        onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (evt) => {
-          onScratchStart?.();
-          eraseAtPoint(evt.nativeEvent.locationX, evt.nativeEvent.locationY);
+          onScratchStartRef.current?.();
+          padViewRef.current?.measureInWindow((wx: number, wy: number) => {
+            padWindowOriginRef.current = { x: wx, y: wy };
+          });
+          const origin = padWindowOriginRef.current;
+          const x = origin ? evt.nativeEvent.pageX - origin.x : evt.nativeEvent.locationX;
+          const y = origin ? evt.nativeEvent.pageY - origin.y : evt.nativeEvent.locationY;
+          eraseAtPoint(x, y);
         },
         onPanResponderMove: (evt) => {
-          eraseAtPoint(evt.nativeEvent.locationX, evt.nativeEvent.locationY);
+          const origin = padWindowOriginRef.current;
+          const x = origin ? evt.nativeEvent.pageX - origin.x : evt.nativeEvent.locationX;
+          const y = origin ? evt.nativeEvent.pageY - origin.y : evt.nativeEvent.locationY;
+          eraseAtPoint(x, y);
         },
         onPanResponderRelease: () => {
-          onScratchEnd?.();
+          onScratchEndRef.current?.();
         },
         onPanResponderTerminate: () => {
-          onScratchEnd?.();
+          onScratchEndRef.current?.();
         },
       }),
     [card.status, card.id]
@@ -524,12 +562,16 @@ export const ScratchPuzzleCard: React.FC<Props> = ({
           {card.status === 'READY_TO_SCRATCH' ? (
             <View>
               <View
+                ref={padViewRef}
                 style={styles.scratchWrapper}
                 onLayout={(e) => {
                   padLayoutRef.current = {
                     width: e.nativeEvent.layout.width,
                     height: e.nativeEvent.layout.height,
                   };
+                  padViewRef.current?.measureInWindow((wx: number, wy: number) => {
+                    padWindowOriginRef.current = { x: wx, y: wy };
+                  });
                 }}
                 {...panResponder.panHandlers}
               >

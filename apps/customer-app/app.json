@@ -15,6 +15,7 @@
     },
     "ios": {
       "supportsTablet": true,
+      "usesAppleSignIn": true,
       "bundleIdentifier": "com.zisti.customer",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Zisti uses your location to discover nearby restaurants and deliver food to your doorstep."
@@ -29,7 +30,8 @@
       "permissions": [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION"
-      ]
+      ],
+      "versionCode": 4
     },
     "plugins": [
       "expo-router",
@@ -39,7 +41,9 @@
           "locationWhenInUsePermission": "Zisti uses your location to deliver food and track your order."
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-apple-authentication",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true

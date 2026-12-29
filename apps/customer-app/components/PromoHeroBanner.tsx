@@ -8,6 +8,7 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -97,6 +98,10 @@ function filterActiveUnexpiredSlides(slides: PromoSlide[], nowMs: number = Date.
 }
 
 export const PromoHeroBanner: React.FC<Props> = ({ onSelectOffer, promotions }) => {
+  const { width: screenWidth } = useWindowDimensions();
+  const isCompact = screenWidth <= 375;
+  const isMedium = screenWidth > 375 && screenWidth <= 410;
+
   const configuredSlides =
     promotions && promotions.length > 0
       ? filterActiveUnexpiredSlides(promotions)
@@ -177,7 +182,13 @@ export const PromoHeroBanner: React.FC<Props> = ({ onSelectOffer, promotions }) 
         accessibilityLabel={`${slide.title} ${slide.subtitle}. ${slide.conditions}`}
       >
         {/* Left Clean Light Editorial Content */}
-        <Animated.View style={[styles.textPanel, { opacity: fadeAnim }]}>
+        <Animated.View
+          style={[
+            styles.textPanel,
+            isCompact && styles.textPanelCompact,
+            { opacity: fadeAnim },
+          ]}
+        >
           <View style={styles.topAccentRow}>
             <View style={styles.badgePill}>
               <Text style={styles.badgeText}>{slide.badge}</Text>
@@ -185,13 +196,31 @@ export const PromoHeroBanner: React.FC<Props> = ({ onSelectOffer, promotions }) 
           </View>
 
           <View style={styles.copyCenterGroup}>
-            <Text style={styles.title} numberOfLines={1}>
+            <Text
+              style={[
+                styles.title,
+                isCompact
+                  ? styles.titleCompact
+                  : isMedium
+                    ? styles.titleMedium
+                    : null,
+              ]}
+              numberOfLines={2}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
+            >
               {slide.title}
             </Text>
-            <Text style={styles.subtitle} numberOfLines={1}>
+            <Text
+              style={[styles.subtitle, isCompact && styles.subtitleCompact]}
+              numberOfLines={2}
+            >
               {slide.subtitle}
             </Text>
-            <Text style={styles.conditions} numberOfLines={2}>
+            <Text
+              style={[styles.conditions, isCompact && styles.conditionsCompact]}
+              numberOfLines={2}
+            >
               {slide.conditions}
             </Text>
           </View>
@@ -227,7 +256,14 @@ export const PromoHeroBanner: React.FC<Props> = ({ onSelectOffer, promotions }) 
         </Animated.View>
 
         {/* Right Local Indian Food Photography */}
-        <Animated.View style={[styles.imageFrame, { opacity: fadeAnim }]} pointerEvents="none">
+        <Animated.View
+          style={[
+            styles.imageFrame,
+            isCompact && styles.imageFrameCompact,
+            { opacity: fadeAnim },
+          ]}
+          pointerEvents="none"
+        >
           <Image source={slide.image} style={styles.foodImage} resizeMode="cover" fadeDuration={200} />
           <LinearGradient
             colors={['#FFFFFF', 'rgba(255,255,255,0.32)', 'rgba(255,255,255,0)']}
@@ -241,7 +277,7 @@ export const PromoHeroBanner: React.FC<Props> = ({ onSelectOffer, promotions }) 
   );
 };
 
-const BANNER_HEIGHT = 196;
+const BANNER_HEIGHT = 204;
 
 const styles = StyleSheet.create({
   wrapper: {
@@ -266,7 +302,7 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   textPanel: {
-    width: '57%',
+    width: '58%',
     height: BANNER_HEIGHT,
     paddingVertical: 14,
     paddingLeft: 16,
@@ -274,6 +310,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     backgroundColor: '#FFFFFF',
     zIndex: 2,
+  },
+  textPanelCompact: {
+    width: '62%',
+    paddingVertical: 12,
+    paddingLeft: 12,
+    paddingRight: 6,
   },
   topAccentRow: {
     flexDirection: 'row',
@@ -299,22 +341,41 @@ const styles = StyleSheet.create({
   },
   title: {
     color: '#0F172A',
-    fontSize: 22,
+    fontSize: 21,
+    lineHeight: 25,
     fontWeight: '900',
     letterSpacing: -0.3,
+  },
+  titleMedium: {
+    fontSize: 19,
+    lineHeight: 23,
+  },
+  titleCompact: {
+    fontSize: 17.5,
+    lineHeight: 21,
   },
   subtitle: {
     color: '#475569',
     fontSize: 13,
+    lineHeight: 17,
     fontWeight: '600',
     marginTop: 2,
+  },
+  subtitleCompact: {
+    fontSize: 12,
+    lineHeight: 16,
   },
   conditions: {
     color: '#64748B',
     fontSize: 11,
     fontWeight: '500',
     lineHeight: 15,
-    marginTop: 6,
+    marginTop: 5,
+  },
+  conditionsCompact: {
+    fontSize: 10.5,
+    lineHeight: 14,
+    marginTop: 4,
   },
   ctaRow: {
     flexDirection: 'row',
@@ -357,11 +418,14 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primary,
   },
   imageFrame: {
-    width: '43%',
+    width: '42%',
     height: BANNER_HEIGHT,
     backgroundColor: '#FFF7ED',
     position: 'relative',
     overflow: 'hidden',
+  },
+  imageFrameCompact: {
+    width: '38%',
   },
   foodImage: {
     width: '100%',

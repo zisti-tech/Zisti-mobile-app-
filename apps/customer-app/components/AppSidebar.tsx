@@ -88,10 +88,9 @@ export const AppSidebar: React.FC<Props> = ({ visible, onClose }) => {
     {
       key: 'meal-pass',
       label: 'Meal Pass',
-      subtitle: `Wallet: ${formatINR(wallet.totalBalance)}`,
+      subtitle: `Wallet: ${formatINR(wallet?.totalBalance ?? 0)}`,
       icon: 'wallet-outline',
       route: '/meal-pass',
-      badge: '10% EXTRA',
     },
     {
       key: 'school-office',
@@ -111,9 +110,13 @@ export const AppSidebar: React.FC<Props> = ({ visible, onClose }) => {
   ];
 
   const scratchBadge =
-    currentCard.status === 'READY_TO_SCRATCH'
-      ? 'SCRATCH!'
-      : `${currentCard.piecesUnlocked}/4`;
+    !isAuthenticated || user?.isGuest
+      ? 'LOCKED'
+      : currentCard
+      ? currentCard.status === 'READY_TO_SCRATCH'
+        ? 'SCRATCH!'
+        : `${currentCard.piecesUnlocked}/4`
+      : '0/4';
 
   return (
     <Modal

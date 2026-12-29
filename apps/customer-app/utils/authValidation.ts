@@ -1,4 +1,5 @@
 export const OTP_LENGTH = 4;
+export const MIN_PASSWORD_LENGTH = 8;
 export const OTP_RESEND_COOLDOWN_SECONDS = 30;
 export const OTP_EXPIRY_SECONDS = 120;
 export const OTP_MAX_ATTEMPTS = 5;
@@ -14,13 +15,15 @@ export type AuthErrorCode =
   | 'INVALID_OTP'
   | 'REQUEST_IN_PROGRESS'
   | 'NETWORK_ERROR'
-  | 'SERVICE_UNAVAILABLE';
+  | 'SERVICE_UNAVAILABLE'
+  | 'UNAUTHORIZED';
 
 export interface AuthActionResult {
   ok: boolean;
   errorCode?: AuthErrorCode;
   message?: string;
   retryable?: boolean;
+  requiresOtp?: boolean;
   cooldownRemainingSeconds?: number;
   remainingAttempts?: number;
 }

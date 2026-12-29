@@ -362,6 +362,7 @@ export async function createCloudOrder(params: {
   address: string;
   couponCode?: string | null;
   tipAmount?: number;
+  idempotencyKey?: string;
 }): Promise<CreateOrderResult> {
   const baseUrl = getOrdersApiBaseUrl();
   if (!baseUrl) {
@@ -383,6 +384,7 @@ export async function createCloudOrder(params: {
       address: params.address,
       ...(params.couponCode ? { couponCode: params.couponCode } : {}),
       ...(typeof params.tipAmount === 'number' ? { tipAmount: params.tipAmount } : {}),
+      ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
     },
   });
   if (!res.ok) {

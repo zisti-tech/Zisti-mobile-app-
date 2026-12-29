@@ -208,7 +208,7 @@ export const OrderCard: React.FC<OrderCardProps> = ({
 
         {order.stage === 'PREPARING' && onAdvanceStage ? (
           <PrimaryButton
-            label="Mark Ready for Pickup"
+            label="Handover to Rider"
             onPress={() => onAdvanceStage(order.id)}
             loading={isProcessing}
             disabled={isProcessing}

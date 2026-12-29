@@ -128,14 +128,12 @@ export default function PartnerLoginScreen() {
           <Text style={styles.inputLabel}>Password</Text>
           <View
             style={[
-              styles.phoneRow,
-              styles.phoneInput,
+              styles.passwordBox,
               focusedField === 'pw' && styles.phoneInputFocused,
-              { alignItems: 'center', marginBottom: 14 },
             ]}
           >
             <TextInput
-              style={{ flex: 1, fontSize: 15, fontWeight: '600', color: COLORS.textPrimary }}
+              style={styles.passwordInput}
               placeholder="Enter password"
               placeholderTextColor={COLORS.textMuted}
               secureTextEntry={!showPassword}
@@ -149,7 +147,10 @@ export default function PartnerLoginScreen() {
                 setPassword(text);
               }}
             />
-            <TouchableOpacity onPress={() => setShowPassword((v) => !v)}>
+            <TouchableOpacity
+              onPress={() => setShowPassword((v) => !v)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
               <Ionicons
                 name={showPassword ? 'eye-off-outline' : 'eye-outline'}
                 size={20}
@@ -241,6 +242,24 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
   },
   phoneInputFocused: { borderColor: COLORS.primary, backgroundColor: '#FFFFFF' },
+  passwordBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F9FAFB',
+    borderWidth: 1.5,
+    borderColor: '#E5E7EB',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    height: 48,
+    marginBottom: 14,
+  },
+  passwordInput: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '600',
+    color: COLORS.textPrimary,
+    paddingVertical: 0,
+  },
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',

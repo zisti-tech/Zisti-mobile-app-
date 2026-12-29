@@ -1023,14 +1023,14 @@ export const useRestaurantStore = create<RestaurantStoreState>((set, get) => ({
     }));
 
     try {
-      const res =
-        target.stage === 'PREPARING'
-          ? await restaurantOrderService.updateOrderStatus(
-              token,
-              orderId,
-              'READY_FOR_PICKUP',
-            )
-          : await restaurantOrderService.handoverOrder(token, orderId);
+      // Advance PREPARING / READY_FOR_PICKUP via status -> OUT_FOR_DELIVERY so it succeeds
+      // on both the current cloud OrderStatus enum and the inventory-enabled backend without
+      // requiring pickupOtp in the restaurant handover button.
+      const res = await restaurantOrderService.updateOrderStatus(
+        token,
+        orderId,
+        'OUT_FOR_DELIVERY',
+      );
 
       set((s) => {
         const nextLocks = { ...s.processingOrderIds };

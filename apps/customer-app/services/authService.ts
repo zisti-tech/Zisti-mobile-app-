@@ -6,6 +6,8 @@ export interface AuthSessionPayload {
   accessToken: string;
   refreshToken?: string;
   expiresAt?: string;
+  requiresOtp?: boolean;
+  role?: string;
   user: CustomerUser;
 }
 
@@ -40,6 +42,8 @@ export function normalizeAuthSessionPayload(
     refreshToken:
       typeof raw.refreshToken === 'string' ? raw.refreshToken : undefined,
     expiresAt: typeof raw.expiresAt === 'string' ? raw.expiresAt : undefined,
+    requiresOtp: typeof raw.requiresOtp === 'boolean' ? raw.requiresOtp : undefined,
+    role: typeof rawUser.role === 'string' ? rawUser.role : undefined,
     user,
   };
 }
@@ -60,15 +64,26 @@ export function getAuthApiBaseUrl(): string {
 
 export function isSocialAuthConfigured(provider: 'Google' | 'Apple'): boolean {
   if (provider === 'Google') {
-    return Boolean((process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID || '').trim());
+    return Boolean(
+      (process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '').trim() ||
+        (process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID || '').trim() ||
+        (process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || '').trim() ||
+        (process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID || '').trim(),
+    );
   }
-  return Boolean((process.env.EXPO_PUBLIC_APPLE_CLIENT_ID || '').trim());
+  const hasAppleWeb = Boolean(
+    ((process.env.EXPO_PUBLIC_APPLE_SERVICE_ID ||
+      process.env.EXPO_PUBLIC_APPLE_CLIENT_ID ||
+      '').trim()) &&
+      (process.env.EXPO_PUBLIC_APPLE_REDIRECT_URI || '').trim(),
+  );
+  return hasAppleWeb;
 }
 
 async function requestAuthApi<T>(
   path: string,
   options: {
-    method: 'GET' | 'POST';
+    method: 'GET' | 'POST' | 'PATCH';
     body?: Record<string, unknown>;
     accessToken?: string;
     timeoutMs?: number;
@@ -112,6 +127,8 @@ async function requestAuthApi<T>(
       const normalized =
         path === '/auth/login' ||
         path === '/auth/register' ||
+        path === '/auth/google' ||
+        path === '/auth/apple' ||
         path === '/auth/otp/verify' ||
         path === '/auth/session/refresh'
           ? (normalizeAuthSessionPayload(data) as unknown as T)
@@ -132,7 +149,20 @@ async function requestAuthApi<T>(
 
     const codeStr = typeof data.code === 'string' ? data.code : '';
     let errorCode: AuthErrorCode = 'SERVICE_UNAVAILABLE';
-    if (response.status === 429 || codeStr === 'COOLDOWN_ACTIVE') {
+    let friendlyMsg = serverMsg;
+    if (
+      response.status === 404 &&
+      (path.startsWith('/auth/otp') ||
+        path.startsWith('/auth/password') ||
+        path === '/users/password')
+    ) {
+      errorCode = 'SERVICE_UNAVAILABLE';
+      friendlyMsg = path.startsWith('/auth/otp')
+        ? 'Mobile OTP login is not enabled on the server yet. Please use Email & Password login.'
+        : path === '/users/password'
+        ? 'Password update is not enabled on the server yet.'
+        : 'Password recovery via OTP is not enabled on the server yet.';
+    } else if (response.status === 429 || codeStr === 'COOLDOWN_ACTIVE') {
       errorCode = 'COOLDOWN_ACTIVE';
     } else if (codeStr === 'OTP_EXPIRED') {
       errorCode = 'OTP_EXPIRED';
@@ -147,7 +177,7 @@ async function requestAuthApi<T>(
     return {
       ok: false,
       errorCode,
-      message: serverMsg,
+      message: friendlyMsg,
       retryable: response.status >= 500,
     };
   } catch {
@@ -169,7 +199,7 @@ export const authService = {
     phone: string;
     password: string;
   }) =>
-    requestAuthApi<{ message?: string; requiresOtp?: boolean }>('/auth/register', {
+    requestAuthApi<AuthSessionPayload>('/auth/register', {
       method: 'POST',
       body: params,
     }),
@@ -178,6 +208,26 @@ export const authService = {
     requestAuthApi<AuthSessionPayload>('/auth/login', {
       method: 'POST',
       body: params,
+    }),
+
+  loginWithGoogle: (params: { credential: string }) =>
+    requestAuthApi<AuthSessionPayload>('/auth/google', {
+      method: 'POST',
+      body: { credential: params.credential },
+    }),
+
+  loginWithApple: (params: {
+    identityToken: string;
+    nonce?: string;
+    fullName?: string;
+  }) =>
+    requestAuthApi<AuthSessionPayload>('/auth/apple', {
+      method: 'POST',
+      body: {
+        identityToken: params.identityToken,
+        ...(params.nonce ? { nonce: params.nonce } : {}),
+        ...(params.fullName ? { fullName: params.fullName } : {}),
+      },
     }),
 
   requestOtp: (params: { phone: string }) =>
@@ -198,7 +248,7 @@ export const authService = {
       body: params,
     }),
 
-  resetPassword: (params: { tokenOrOtp: string; newPassword: string }) =>
+  resetPassword: (params: { tokenOrOtp: string; newPassword: string; phone?: string }) =>
     requestAuthApi<{ message?: string }>('/auth/password/reset', {
       method: 'POST',
       body: params,
@@ -220,5 +270,17 @@ export const authService = {
     requestAuthApi<{ user: CustomerUser }>('/auth/me', {
       method: 'GET',
       accessToken: params.accessToken,
+    }),
+
+  updatePassword: (params: {
+    accessToken: string;
+    newPassword: string;
+  }) =>
+    requestAuthApi<{ message?: string }>('/users/password', {
+      method: 'PATCH',
+      accessToken: params.accessToken,
+      body: {
+        newPassword: params.newPassword,
+      },
     }),
 };

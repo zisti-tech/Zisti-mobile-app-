@@ -15,9 +15,16 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
+import * as WebBrowser from 'expo-web-browser';
+import * as Google from 'expo-auth-session/providers/google';
 import { COLORS } from '@zisti/shared';
 import { useAuthStore } from '../../store/authStore';
-import { isSocialAuthConfigured } from '../../services/authService';
+import {
+  getAppleAuthConfig,
+  getGoogleAuthConfig,
+  signInWithAppleAndroidWeb,
+  signInWithAppleNative,
+} from '../../services/socialAuthService';
 import {
   getCooldownRemainingSeconds,
   isValidEmail,
@@ -25,18 +32,33 @@ import {
   sanitizePhoneDigits,
 } from '../../utils/authValidation';
 
+WebBrowser.maybeCompleteAuthSession();
+
 export default function LoginScreen() {
   const router = useRouter();
   const {
     loginWithCredentials,
+    loginWithGoogle,
+    loginWithApple,
     sendOtp,
-    loginAsGuest,
     clearAuthError,
     otpSession,
     isLoading,
   } = useAuthStore();
 
-  const [authMode, setAuthMode] = useState<'PHONE' | 'EMAIL'>('PHONE');
+  const googleConfig = getGoogleAuthConfig();
+  const appleConfig = getAppleAuthConfig();
+  const [socialBusy, setSocialBusy] = useState<'Google' | 'Apple' | null>(null);
+
+  const [googleRequest, googleResponse, promptGoogleAsync] =
+    Google.useIdTokenAuthRequest({
+      clientId: googleConfig.webClientId || undefined,
+      webClientId: googleConfig.webClientId || undefined,
+      androidClientId: googleConfig.androidClientId || undefined,
+      iosClientId: googleConfig.iosClientId || undefined,
+    });
+
+  const [authMode, setAuthMode] = useState<'PHONE' | 'EMAIL'>('EMAIL');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -165,23 +187,136 @@ export default function LoginScreen() {
     }
   };
 
-  const handleSocialLogin = (provider: 'Google' | 'Apple') => {
-    if (isLoading || submittingRef.current) return;
-    if (!isSocialAuthConfigured(provider)) {
-      const msg = `${provider} Sign-In is not configured yet. Please use Mobile OTP or Email login once the Zisti backend is deployed.`;
-      setFormError(msg);
-      Alert.alert(`${provider} Sign-In Unavailable`, msg);
+  useEffect(() => {
+    if (!googleResponse) return;
+    if (googleResponse.type === 'cancel' || googleResponse.type === 'dismiss') {
+      submittingRef.current = false;
+      setSocialBusy(null);
       return;
     }
-    Alert.alert(
-      `${provider} Sign-In`,
-      `${provider} OAuth flow requires native provider SDK configuration.`
-    );
-  };
+    if (googleResponse.type === 'error') {
+      submittingRef.current = false;
+      setSocialBusy(null);
+      const msg =
+        googleResponse.error?.message ||
+        'Google Sign-In failed. Please try again.';
+      setFormError(msg);
+      Alert.alert('Google Sign-In Failed', msg);
+      return;
+    }
+    if (googleResponse.type === 'success') {
+      const idToken =
+        googleResponse.params?.id_token ||
+        googleResponse.authentication?.idToken ||
+        '';
+      if (!idToken) {
+        submittingRef.current = false;
+        setSocialBusy(null);
+        const msg = 'Google Sign-In did not return an ID token.';
+        setFormError(msg);
+        Alert.alert('Google Sign-In Failed', msg);
+        return;
+      }
 
-  const handleSkipAsGuest = () => {
-    loginAsGuest();
-    router.replace('/(tabs)');
+      void (async () => {
+        try {
+          const result = await loginWithGoogle(idToken);
+          if (result.ok) {
+            router.replace('/(tabs)');
+          } else {
+            const msg = result.message || 'Google Sign-In failed.';
+            setFormError(msg);
+            setCanRetry(Boolean(result.retryable));
+            Alert.alert('Google Sign-In Failed', msg);
+          }
+        } finally {
+          submittingRef.current = false;
+          setSocialBusy(null);
+        }
+      })();
+    }
+  }, [googleResponse, loginWithGoogle, router]);
+
+  const handleSocialLogin = async (provider: 'Google' | 'Apple') => {
+    if (isLoading || submittingRef.current || socialBusy) return;
+    setFormError(null);
+    setCanRetry(false);
+    clearAuthError();
+
+    if (provider === 'Google') {
+      if (!googleConfig.isConfigured) {
+        const msg =
+          'Google Sign-In is not configured yet. Please sign in with Email and Password.';
+        setFormError(msg);
+        Alert.alert('Google Sign-In Unavailable', msg);
+        return;
+      }
+      if (!googleRequest) {
+        const msg = 'Google Sign-In is still initializing. Please try again.';
+        setFormError(msg);
+        return;
+      }
+      submittingRef.current = true;
+      setSocialBusy('Google');
+      try {
+        const promptRes = await promptGoogleAsync();
+        if (promptRes.type !== 'success') {
+          submittingRef.current = false;
+          setSocialBusy(null);
+        }
+      } catch {
+        submittingRef.current = false;
+        setSocialBusy(null);
+        const msg = 'Unable to launch Google Sign-In. Please try again.';
+        setFormError(msg);
+        Alert.alert('Google Sign-In Failed', msg);
+      }
+      return;
+    }
+
+    // Apple Sign-In (native on iOS, web OAuth on Android when configured)
+    if (!appleConfig.isConfigured) {
+      const msg =
+        'Apple Sign-In is not configured yet for this platform. Please sign in with Email and Password.';
+      setFormError(msg);
+      Alert.alert('Apple Sign-In Unavailable', msg);
+      return;
+    }
+
+    submittingRef.current = true;
+    setSocialBusy('Apple');
+    try {
+      const flowRes =
+        appleConfig.mode === 'native'
+          ? await signInWithAppleNative()
+          : await signInWithAppleAndroidWeb();
+
+      if (flowRes.status === 'cancelled') {
+        return;
+      }
+      if (flowRes.status === 'unavailable' || flowRes.status === 'error') {
+        setFormError(flowRes.message);
+        Alert.alert('Apple Sign-In', flowRes.message);
+        return;
+      }
+
+      const authRes = await loginWithApple({
+        identityToken: flowRes.identityToken,
+        nonce: flowRes.rawNonce,
+        fullName: flowRes.fullName,
+      });
+      if (authRes.ok) {
+        router.replace('/(tabs)');
+      } else {
+        const msg = authRes.message || 'Apple Sign-In failed.';
+        setFormError(msg);
+        setCanRetry(Boolean(authRes.retryable));
+        Alert.alert('Apple Sign-In Failed', msg);
+      }
+    } finally {
+      submittingRef.current = false;
+      setSocialBusy(null);
+    }
   };
 
   return (
@@ -193,11 +328,12 @@ export default function LoginScreen() {
       >
         {/* Top Navigation */}
         <View style={styles.topNav}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+          <TouchableOpacity
+            onPress={() => router.back()}
+            style={styles.backButton}
+            accessibilityLabel="Go back"
+          >
             <Ionicons name="arrow-back" size={22} color={COLORS.textPrimary} />
-          </TouchableOpacity>
-          <TouchableOpacity onPress={handleSkipAsGuest}>
-            <Text style={styles.skipText}>Skip</Text>
           </TouchableOpacity>
         </View>
 
@@ -216,31 +352,11 @@ export default function LoginScreen() {
             </Text>
           </View>
 
-          {/* Mode Switcher Tabs */}
+          {/* Mode Switcher Segmented Control */}
           <View style={styles.tabsContainer}>
             <TouchableOpacity
-              style={[styles.tab, authMode === 'PHONE' && styles.activeTab]}
-              onPress={() => {
-                setAuthMode('PHONE');
-                setFormError(null);
-                setCanRetry(false);
-              }}
-            >
-              <Ionicons
-                name="phone-portrait-outline"
-                size={16}
-                color={authMode === 'PHONE' ? COLORS.primary : COLORS.textMuted}
-                style={{ marginRight: 6 }}
-              />
-              <Text
-                style={[styles.tabText, authMode === 'PHONE' && styles.activeTabText]}
-              >
-                Mobile Number
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
               style={[styles.tab, authMode === 'EMAIL' && styles.activeTab]}
+              activeOpacity={0.85}
               onPress={() => {
                 setAuthMode('EMAIL');
                 setFormError(null);
@@ -250,13 +366,35 @@ export default function LoginScreen() {
               <Ionicons
                 name="mail-outline"
                 size={16}
-                color={authMode === 'EMAIL' ? COLORS.primary : COLORS.textMuted}
-                style={{ marginRight: 6 }}
+                color={authMode === 'EMAIL' ? '#FFFFFF' : '#4B5563'}
               />
               <Text
                 style={[styles.tabText, authMode === 'EMAIL' && styles.activeTabText]}
+                numberOfLines={2}
               >
-                Email & Password
+                Continue with Email
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.tab, authMode === 'PHONE' && styles.activeTab]}
+              activeOpacity={0.85}
+              onPress={() => {
+                setAuthMode('PHONE');
+                setFormError(null);
+                setCanRetry(false);
+              }}
+            >
+              <Ionicons
+                name="phone-portrait-outline"
+                size={16}
+                color={authMode === 'PHONE' ? '#FFFFFF' : '#4B5563'}
+              />
+              <Text
+                style={[styles.tabText, authMode === 'PHONE' && styles.activeTabText]}
+                numberOfLines={2}
+              >
+                Continue with Mobile OTP
               </Text>
             </TouchableOpacity>
           </View>
@@ -420,31 +558,45 @@ export default function LoginScreen() {
             <TouchableOpacity
               style={[
                 styles.socialBtn,
-                !isSocialAuthConfigured('Google') && styles.socialBtnUnconfigured,
+                !googleConfig.isConfigured && styles.socialBtnUnconfigured,
               ]}
               activeOpacity={0.8}
-              onPress={() => handleSocialLogin('Google')}
+              disabled={isLoading || socialBusy !== null}
+              onPress={() => void handleSocialLogin('Google')}
             >
-              <Ionicons name="logo-google" size={18} color="#EA4335" />
+              {socialBusy === 'Google' ? (
+                <ActivityIndicator size="small" color="#EA4335" />
+              ) : (
+                <Ionicons name="logo-google" size={18} color="#EA4335" />
+              )}
               <Text style={styles.socialBtnText}>Google</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               style={[
                 styles.socialBtn,
-                !isSocialAuthConfigured('Apple') && styles.socialBtnUnconfigured,
+                !appleConfig.isConfigured && styles.socialBtnUnconfigured,
               ]}
               activeOpacity={0.8}
-              onPress={() => handleSocialLogin('Apple')}
+              disabled={isLoading || socialBusy !== null}
+              onPress={() => void handleSocialLogin('Apple')}
             >
-              <Ionicons name="logo-apple" size={18} color="#000000" />
+              {socialBusy === 'Apple' ? (
+                <ActivityIndicator size="small" color="#000000" />
+              ) : (
+                <Ionicons name="logo-apple" size={18} color="#000000" />
+              )}
               <Text style={styles.socialBtnText}>Apple</Text>
             </TouchableOpacity>
           </View>
 
-          {(!isSocialAuthConfigured('Google') || !isSocialAuthConfigured('Apple')) && (
+          {(!googleConfig.isConfigured || !appleConfig.isConfigured) && (
             <Text style={styles.socialUnavailableNote}>
-              Social sign-in providers are not configured yet.
+              {!googleConfig.isConfigured && !appleConfig.isConfigured
+                ? 'Social sign-in providers require OAuth credentials to be configured.'
+                : !googleConfig.isConfigured
+                  ? 'Google Sign-In requires OAuth client ID configuration.'
+                  : 'Apple Sign-In on Android requires Apple Service ID configuration.'}
             </Text>
           )}
 
@@ -470,10 +622,10 @@ const styles = StyleSheet.create({
   },
   topNav: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    justifyContent: 'flex-start',
     alignItems: 'center',
     paddingHorizontal: 20,
-    paddingVertical: 10,
+    paddingVertical: 8,
   },
   backButton: {
     width: 38,
@@ -483,18 +635,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  skipText: {
-    color: COLORS.primary,
-    fontSize: 14,
-    fontWeight: '700',
-  },
   scrollContent: {
-    paddingHorizontal: 24,
-    paddingTop: 10,
+    paddingHorizontal: 22,
+    paddingTop: 6,
   },
   brandHeader: {
     alignItems: 'center',
-    marginVertical: 16,
+    marginVertical: 12,
   },
   logoTitle: {
     fontSize: 38,
@@ -525,33 +672,42 @@ const styles = StyleSheet.create({
   tabsContainer: {
     flexDirection: 'row',
     backgroundColor: '#F3F4F6',
-    borderRadius: 12,
+    borderRadius: 14,
     padding: 4,
-    marginVertical: 14,
+    gap: 4,
+    marginVertical: 12,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
   },
   tab: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 10,
+    minHeight: 46,
+    paddingVertical: 8,
+    paddingHorizontal: 8,
     borderRadius: 10,
+    gap: 6,
   },
   activeTab: {
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
-    shadowRadius: 3,
+    backgroundColor: COLORS.primary,
+    shadowColor: COLORS.primary,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
     elevation: 2,
   },
   tabText: {
-    fontSize: 13,
+    flexShrink: 1,
+    fontSize: 12,
+    lineHeight: 15,
     fontWeight: '600',
-    color: COLORS.textMuted,
+    color: '#4B5563',
+    textAlign: 'center',
   },
   activeTabText: {
-    color: COLORS.primary,
+    color: '#FFFFFF',
     fontWeight: '700',
   },
   formSection: {

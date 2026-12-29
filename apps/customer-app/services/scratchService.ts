@@ -69,6 +69,18 @@ export const scratchService = {
       currentCard?: CloudScratchCardRecord | null;
       cards?: CloudScratchCardRecord[];
       rewardCodes?: RewardCodeRecord[];
+      eligibleOrderCount?: number;
+      cycleIndex?: number;
+      reward?: {
+        id?: string;
+        code?: string;
+        discountAmount?: number;
+        minOrderValue?: number;
+        title?: string;
+        status?: string;
+        used?: boolean;
+        orderReference?: string;
+      } | null;
     }>('/scratch/current', {
       method: 'GET',
       auth: true,
@@ -79,16 +91,64 @@ export const scratchService = {
     }
 
     const rawCard = res.data.card ?? res.data.currentCard ?? null;
-    const mappedCard = rawCard ? mapCloudScratchCard(rawCard, customerId) : null;
-    const mappedCards = Array.isArray(res.data.cards)
+    let mappedCard = rawCard ? mapCloudScratchCard(rawCard, customerId) : null;
+    let mappedCards = Array.isArray(res.data.cards)
       ? res.data.cards.map((c) => mapCloudScratchCard(c, customerId))
       : mappedCard
       ? [mappedCard]
       : [];
 
-    const rewardCodes = Array.isArray(res.data.rewardCodes)
-      ? res.data.rewardCodes
+    const rewardCodes: RewardCodeRecord[] = Array.isArray(res.data.rewardCodes)
+      ? [...res.data.rewardCodes]
       : [];
+
+    if (!mappedCard && mappedCards.length === 0 && typeof res.data.eligibleOrderCount === 'number') {
+      const eligibleCount = Math.max(0, Number(res.data.eligibleOrderCount || 0));
+      const cycle = Math.max(0, Number(res.data.cycleIndex || 0));
+      const rawReward = res.data.reward;
+      const cardId = rawReward?.id || `cloud-card-${cycle + 1}`;
+      const mappedReward: RewardCodeRecord | null =
+        rawReward && typeof rawReward.code === 'string' && rawReward.code.trim()
+          ? {
+              id: rawReward.id || `reward-${cycle + 1}`,
+              scratchCardId: cardId,
+              code: rawReward.code.trim(),
+              customerId,
+              title: rawReward.title || `Flat ₹${Number(rawReward.discountAmount ?? 0)} OFF`,
+              discountAmount: Number(rawReward.discountAmount ?? 0),
+              minOrderValue: Number(rawReward.minOrderValue ?? 200),
+              status:
+                rawReward.used || String(rawReward.status || '').toUpperCase() === 'USED'
+                  ? 'USED'
+                  : 'ACTIVE',
+              orderReference: rawReward.orderReference,
+              createdAt: new Date().toISOString(),
+            }
+          : null;
+
+      if (mappedReward && !rewardCodes.some((rc) => rc.code === mappedReward.code)) {
+        rewardCodes.push(mappedReward);
+      }
+
+      const status: ScratchCard['status'] = mappedReward
+        ? mappedReward.status === 'USED'
+          ? 'REDEEMED'
+          : 'AVAILABLE'
+        : eligibleCount >= 4
+        ? 'READY_TO_SCRATCH'
+        : 'LOCKED';
+
+      mappedCard = {
+        id: rawReward?.id || `cloud-card-${cycle + 1}`,
+        customerId,
+        cardNumber: cycle + 1,
+        piecesUnlocked: mappedReward || eligibleCount >= 4 ? 4 : eligibleCount % 4,
+        qualifyingOrderIds: [],
+        status,
+        rewardCode: mappedReward,
+      };
+      mappedCards = [mappedCard];
+    }
 
     return {
       ok: true,

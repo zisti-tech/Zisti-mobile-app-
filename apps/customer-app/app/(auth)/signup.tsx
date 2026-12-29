@@ -21,13 +21,14 @@ import { useAuthStore } from '../../store/authStore';
 import { resolveLegalDocumentUrl } from '../../utils/profileHelpers';
 import {
   isValidEmail,
+  MIN_PASSWORD_LENGTH,
   normalizeIndianMobile,
   sanitizePhoneDigits,
 } from '../../utils/authValidation';
 
 export default function SignUpScreen() {
   const router = useRouter();
-  const { signup, sendOtp, loginAsGuest, isLoading } = useAuthStore();
+  const { signup, loginAsGuest, isLoading } = useAuthStore();
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -60,8 +61,11 @@ export default function SignUpScreen() {
       Alert.alert('Invalid Email', 'Please enter a valid email address.');
       return;
     }
-    if (password.length < 6) {
-      Alert.alert('Weak Password', 'Password must be at least 6 characters long.');
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      Alert.alert(
+        'Weak Password',
+        `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`
+      );
       return;
     }
     if (password !== confirmPassword) {
@@ -81,23 +85,16 @@ export default function SignUpScreen() {
         return;
       }
 
-      const otpRes = await sendOtp(fullPhone, name.trim(), email.trim());
-      if (otpRes.ok) {
-        router.push({
-          pathname: '/(auth)/otp',
-          params: { phone: fullPhone, mode: 'signup' },
-        });
+      if (useAuthStore.getState().isAuthenticated) {
+        router.replace('/(tabs)');
         return;
       }
 
-      if (otpRes.retryable) {
-        Alert.alert('Connection Issue', otpRes.message || 'Unable to send OTP right now.', [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Retry', onPress: () => { void handleSignUp(); } },
-        ]);
-      } else {
-        Alert.alert('OTP Request Failed', otpRes.message || 'Please try again.');
-      }
+      Alert.alert(
+        'Account Created',
+        signupRes.message || 'Your account was created. Please log in with your email and password.',
+        [{ text: 'Log In', onPress: () => router.replace('/(auth)/login') }]
+      );
     } finally {
       submittingRef.current = false;
     }
@@ -200,7 +197,7 @@ export default function SignUpScreen() {
             </View>
 
             {/* Password */}
-            <Text style={[styles.inputLabel, { marginTop: 11 }]}>Password</Text>
+            <Text style={[styles.inputLabel, { marginTop: 11 }]}>Create Password</Text>
             <View style={styles.inputContainer}>
               <Ionicons name="lock-closed-outline" size={18} color={COLORS.textMuted} style={styles.inputIcon} />
               <TextInput
@@ -221,7 +218,7 @@ export default function SignUpScreen() {
             </View>
 
             <Text style={{ fontSize: 11.5, color: COLORS.textMuted, marginTop: 4 }}>
-              Minimum 6 characters required
+              Minimum {MIN_PASSWORD_LENGTH} characters required
             </Text>
 
             {/* Confirm Password */}
@@ -278,7 +275,7 @@ export default function SignUpScreen() {
                     } else {
                       Alert.alert(
                         'Terms of Service',
-                        'Orders may be cancelled before restaurant preparation begins. Meal Pass bonuses and Scratch & Win codes are subject to Zisti account verification.'
+                        'Orders may be cancelled before restaurant preparation begins. Meal Pass wallet transactions and Scratch & Win codes are subject to Zisti account verification.'
                       );
                     }
                   }}
@@ -315,7 +312,7 @@ export default function SignUpScreen() {
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
                 {isLoading && <ActivityIndicator size="small" color="#FFFFFF" style={{ marginRight: 8 }} />}
                 <Text style={styles.primaryBtnText}>
-                  {isLoading ? 'Sending OTP...' : 'Continue with OTP ➔'}
+                  {isLoading ? 'Creating Account...' : 'Create Account'}
                 </Text>
               </View>
             </TouchableOpacity>

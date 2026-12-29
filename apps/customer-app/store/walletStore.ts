@@ -119,7 +119,7 @@ export const useWalletStore = create<WalletState>((set, get) => ({
           amount,
           bonusAmount: 0,
           status: paymentStatus,
-          description: `Meal Pass Deposit (${paymentStatus}) — No bonus credited`,
+          description: `Meal Pass Deposit (${paymentStatus}) — Not credited`,
           createdAt: now,
         };
 
@@ -146,8 +146,6 @@ export const useWalletStore = create<WalletState>((set, get) => ({
         };
       }
 
-      const bonusAmount = Math.round(amount * 0.1 * 100) / 100;
-
       const depositTxn: WalletTransaction = {
         id: `wtx-dep-${Date.now()}`,
         customerId: cid,
@@ -161,21 +159,8 @@ export const useWalletStore = create<WalletState>((set, get) => ({
         createdAt: now,
       };
 
-      const bonusTxn: WalletTransaction = {
-        id: `wtx-bon-${Date.now() + 1}`,
-        customerId: cid,
-        idempotencyKey: `${idemKey}:bonus`,
-        paymentReference: `${payRef}:bonus`,
-        type: 'BONUS_10_PERCENT',
-        amount: bonusAmount,
-        bonusAmount,
-        status: 'SUCCESS',
-        description: `10% Meal Pass Bonus Extra`,
-        createdAt: now,
-      };
-
       const nextDeposited = Math.round((current.depositedBalance + amount) * 100) / 100;
-      const nextBonus = Math.round((current.bonusBalance + bonusAmount) * 100) / 100;
+      const nextBonus = current.bonusBalance;
       const nextTotal = Math.round((nextDeposited + nextBonus) * 100) / 100;
 
       set((state) => ({
@@ -186,7 +171,7 @@ export const useWalletStore = create<WalletState>((set, get) => ({
             depositedBalance: nextDeposited,
             bonusBalance: nextBonus,
             totalBalance: nextTotal,
-            transactions: [bonusTxn, depositTxn, ...current.transactions],
+            transactions: [depositTxn, ...current.transactions],
           },
         },
         processedKeys: {
@@ -200,7 +185,7 @@ export const useWalletStore = create<WalletState>((set, get) => ({
         credited: true,
         status: 'SUCCESS',
         depositedAmount: amount,
-        bonusCredited: bonusAmount,
+        bonusCredited: 0,
       };
     } finally {
       set((state) => {
