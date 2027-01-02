@@ -521,27 +521,50 @@ export const deliveryDispatchService = {
     return { ok: true, data: { completed: true, orderId } };
   },
 
-  uploadLocation: (
+  async uploadLocation(
     accessToken: string | null,
-    assignmentId: string,
+    _assignmentId: string,
     coords: { latitude: number; longitude: number; accuracyMeters?: number; recordedAt?: string },
-  ) =>
-    requestDispatchApi<{ accepted: boolean; throttled: boolean; recordedAt: string }>(
-      `/riders/location`,
-      {
-        method: 'PATCH',
-        accessToken,
-        body: {
-          orderId: assignmentId,
-          lat: coords.latitude,
-          lng: coords.longitude,
-          latitude: coords.latitude,
-          longitude: coords.longitude,
-          ...(typeof coords.accuracyMeters === 'number'
-            ? { accuracyMeters: coords.accuracyMeters }
-            : {}),
-          ...(coords.recordedAt ? { recordedAt: coords.recordedAt } : {}),
-        },
+  ): Promise<
+    DispatchServiceResult<{
+      id: string;
+      currentLat: number;
+      currentLng: number;
+      lastLocationAt: string;
+    }>
+  > {
+    const lat = coords.latitude;
+    const lng = coords.longitude;
+    if (
+      typeof lat !== 'number' ||
+      typeof lng !== 'number' ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180 ||
+      (lat === 0 && lng === 0)
+    ) {
+      return {
+        ok: false,
+        code: 'REJECTED',
+        message: 'Invalid GPS coordinates.',
+      };
+    }
+
+    return requestDispatchApi<{
+      id: string;
+      currentLat: number;
+      currentLng: number;
+      lastLocationAt: string;
+    }>('/riders/location', {
+      method: 'PATCH',
+      accessToken,
+      body: {
+        lat,
+        lng,
       },
-    ),
+    });
+  },
 };

@@ -70,6 +70,8 @@ export default function OrderTrackingScreen() {
     subscribeToLiveLocation,
     applyOrderStatusUpdate,
     applyRiderAssigned,
+    applyRiderLocationUpdate,
+    refreshLiveLocationFreshness,
     setOrderSocketState,
     startRouteSimulation,
     stopRouteSimulation,
@@ -134,6 +136,11 @@ export default function OrderTrackingScreen() {
           void loadOrder(targetOrderId);
         }
       },
+      onRiderLocationUpdate: (payload) => {
+        if (!targetOrderId || payload.orderId === targetOrderId) {
+          applyRiderLocationUpdate(payload);
+        }
+      },
     });
     return () => {
       prevSocketStateRef.current = null;
@@ -147,6 +154,7 @@ export default function OrderTrackingScreen() {
     setOrderSocketState,
     applyOrderStatusUpdate,
     applyRiderAssigned,
+    applyRiderLocationUpdate,
     loadOrder,
   ]);
 
@@ -176,6 +184,10 @@ export default function OrderTrackingScreen() {
   ]);
 
   useEffect(() => {
+    // Only fall back to the generic adapter when no cloud Socket.IO backend is configured
+    if (getCustomerApiUrl()) {
+      return;
+    }
     if (!order || (order.status !== 'PICKED_UP' && order.status !== 'OUT_FOR_DELIVERY')) {
       return;
     }
@@ -184,6 +196,16 @@ export default function OrderTrackingScreen() {
       subscription.unsubscribe();
     };
   }, [order?.id, order?.status, subscribeToLiveLocation]);
+
+  useEffect(() => {
+    if (!liveLocation || !order || isTerminalOrderStatus(order.status)) {
+      return;
+    }
+    const freshnessTimer = setInterval(() => {
+      refreshLiveLocationFreshness();
+    }, 15_000);
+    return () => clearInterval(freshnessTimer);
+  }, [liveLocation, order?.status, refreshLiveLocationFreshness]);
 
   useEffect(() => {
     if (!order || isTerminalOrderStatus(order.status)) {
@@ -445,8 +467,12 @@ export default function OrderTrackingScreen() {
   ]);
 
   const routeCoordinates =
-    showLiveMap && activeRiderCoords && restaurantCoords && destinationCoords
-      ? [restaurantCoords, activeRiderCoords, destinationCoords]
+    showLiveMap && activeRiderCoords
+      ? [
+          ...(restaurantCoords ? [restaurantCoords] : []),
+          activeRiderCoords,
+          ...(destinationCoords ? [destinationCoords] : []),
+        ]
       : [];
 
   return (
@@ -596,13 +622,24 @@ export default function OrderTrackingScreen() {
               </View>
             ) : null}
 
+            {showLiveMap && (isStaleLocation || orderSocketState !== 'CONNECTED') && (
+              <View style={styles.gpsNoticeRow}>
+                <Ionicons name="time-outline" size={16} color="#B45309" />
+                <Text style={styles.gpsNoticeText}>
+                  {orderSocketState !== 'CONNECTED'
+                    ? 'Live connection offline — showing last known rider location.'
+                    : 'Showing last known rider location while waiting for a fresh GPS update.'}
+                </Text>
+              </View>
+            )}
+
             {!showLiveMap && (
               <View style={styles.mapUnavailableBox}>
                 <Ionicons name="navigate-circle-outline" size={22} color={COLORS.textMuted} />
                 <Text style={styles.mapUnavailableText}>
                   {realtimeError && realtimeError.code !== 'NOT_CONFIGURED'
                     ? realtimeError.message
-                    : 'Live location will be available when your delivery partner starts the trip.'}
+                    : 'Live rider location will appear once your delivery partner shares GPS.'}
                 </Text>
               </View>
             )}

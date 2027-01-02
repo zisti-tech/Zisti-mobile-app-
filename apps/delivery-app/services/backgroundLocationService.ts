@@ -12,6 +12,12 @@ export const BACKGROUND_GPS_MIN_INTERVAL_MS = 15_000;
 export const BACKGROUND_GPS_DISTANCE_METERS = 25;
 
 let lastUploadedAtMs = 0;
+let isBackgroundUploadInFlight = false;
+
+export function resetBackgroundLocationTrackingState(): void {
+  lastUploadedAtMs = 0;
+  isBackgroundUploadInFlight = false;
+}
 
 export function isValidGpsCoordinate(lat: number, lng: number): boolean {
   return (
@@ -31,6 +37,7 @@ export async function processBackgroundLocationLocations(
     timestamp?: number;
   }>,
   nowMs: number = Date.now(),
+  minIntervalMs: number = BACKGROUND_GPS_MIN_INTERVAL_MS,
 ): Promise<{ uploaded: boolean; reason?: string }> {
   const activeDelivery = useDeliveryStore.getState().activeDelivery;
   const { accessToken, isAuthenticated } = usePartnerAuthStore.getState();
@@ -44,7 +51,11 @@ export async function processBackgroundLocationLocations(
     return { uploaded: false, reason: 'BACKEND_UNAVAILABLE' };
   }
 
-  if (nowMs - lastUploadedAtMs < BACKGROUND_GPS_MIN_INTERVAL_MS) {
+  if (isBackgroundUploadInFlight) {
+    return { uploaded: false, reason: 'IN_FLIGHT' };
+  }
+
+  if (lastUploadedAtMs > 0 && nowMs - lastUploadedAtMs < minIntervalMs) {
     return { uploaded: false, reason: 'THROTTLED' };
   }
 
@@ -58,22 +69,33 @@ export async function processBackgroundLocationLocations(
     return { uploaded: false, reason: 'INVALID_COORDINATES' };
   }
 
-  const res = await deliveryDispatchService.uploadLocation(
-    accessToken,
-    activeDelivery.orderId,
-    {
-      latitude,
-      longitude,
-      accuracyMeters: typeof accuracy === 'number' && accuracy >= 0 ? accuracy : undefined,
-      recordedAt: new Date(latest.timestamp ?? nowMs).toISOString(),
-    },
-  );
+  isBackgroundUploadInFlight = true;
+  try {
+    const res = await deliveryDispatchService.uploadLocation(
+      accessToken,
+      activeDelivery.orderId,
+      {
+        latitude,
+        longitude,
+        accuracyMeters: typeof accuracy === 'number' && accuracy >= 0 ? accuracy : undefined,
+        recordedAt: new Date(latest.timestamp ?? nowMs).toISOString(),
+      },
+    );
 
-  if (res.ok) {
-    lastUploadedAtMs = nowMs;
-    return { uploaded: true };
+    if (res.ok) {
+      lastUploadedAtMs = nowMs;
+      return { uploaded: true };
+    }
+
+    if (res.code === 'UNAUTHORIZED' || res.code === 'FORBIDDEN') {
+      await stopBackgroundDeliveryTracking();
+      return { uploaded: false, reason: 'SESSION_EXPIRED' };
+    }
+
+    return { uploaded: false, reason: res.code };
+  } finally {
+    isBackgroundUploadInFlight = false;
   }
-  return { uploaded: false, reason: res.code };
 }
 
 // Define background task at module scope as required by expo-task-manager

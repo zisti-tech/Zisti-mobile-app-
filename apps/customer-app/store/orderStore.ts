@@ -16,16 +16,19 @@ import {
 import type {
   OrderSocketConnectionState,
   RiderAssignedPayload,
+  RiderLocationUpdatePayload,
 } from '../services/orderSocketService';
 import {
   RealtimeConnectionState,
   RealtimeSubscription,
   RealtimeTrackingError,
   evaluateLocationFreshness,
+  isValidGpsCoordinate,
   subscribeToOrderLocation,
 } from '../services/realtimeTrackingService';
 import {
   getOrderCancellationEligibility,
+  isTerminalOrderStatus,
   isValidOrderTransition,
 } from '../utils/orderTracking';
 
@@ -50,6 +53,8 @@ interface OrderState {
   updateOrderStatus: (status: OrderStatus) => boolean;
   applyOrderStatusUpdate: (orderId: string, rawStatus: string) => void;
   applyRiderAssigned: (payload: RiderAssignedPayload) => void;
+  applyRiderLocationUpdate: (payload: RiderLocationUpdatePayload) => void;
+  refreshLiveLocationFreshness: (nowMs?: number) => void;
   setOrderSocketState: (state: OrderSocketConnectionState) => void;
   updateRiderLocation: (location: Coordinates) => void;
   applyLiveLocationUpdate: (location: DeliveryLiveLocation) => void;
@@ -161,6 +166,97 @@ export const useOrderStore = create<OrderState>((set, get) => {
       });
     },
 
+    applyRiderLocationUpdate: (payload: RiderLocationUpdatePayload) => {
+      if (!payload || !payload.orderId) return;
+      if (!isValidGpsCoordinate(payload.lat, payload.lng)) return;
+
+      set((state) => {
+        const target =
+          state.ordersById[payload.orderId] ||
+          (state.activeOrder?.id === payload.orderId ? state.activeOrder : null);
+        if (!target || isTerminalOrderStatus(target.status)) {
+          return state;
+        }
+
+        // Enforce assigned-rider isolation when the order already has an assigned rider ID
+        const assignedRiderId = target.deliveryPartner?.id;
+        if (
+          assignedRiderId &&
+          assignedRiderId !== 'rider' &&
+          payload.riderId &&
+          payload.riderId !== assignedRiderId
+        ) {
+          return state;
+        }
+
+        const updatedAt = payload.updatedAt || new Date().toISOString();
+        const nextLiveBase: DeliveryLiveLocation = {
+          orderId: payload.orderId,
+          deliveryPartnerId: payload.riderId || assignedRiderId || '',
+          latitude: payload.lat,
+          longitude: payload.lng,
+          updatedAt,
+          availability: 'LIVE',
+        };
+        const availability = evaluateLocationFreshness(nextLiveBase);
+        if (availability === 'UNAVAILABLE') {
+          return state;
+        }
+        const nextLive: DeliveryLiveLocation = {
+          ...nextLiveBase,
+          availability,
+        };
+        const nextCoords: Coordinates = {
+          latitude: payload.lat,
+          longitude: payload.lng,
+        };
+
+        const etaText =
+          typeof payload.etaMinutes === 'number' &&
+          Number.isFinite(payload.etaMinutes) &&
+          payload.etaMinutes > 0
+            ? `${Math.round(payload.etaMinutes)} mins`
+            : target.estimatedDeliveryTime;
+
+        const updatedOrder: Order = {
+          ...target,
+          estimatedDeliveryTime: etaText,
+          deliveryPartner: target.deliveryPartner
+            ? {
+                ...target.deliveryPartner,
+                currentLocation: nextCoords,
+              }
+            : target.deliveryPartner,
+        };
+
+        return {
+          activeOrder:
+            state.activeOrder?.id === payload.orderId ? updatedOrder : state.activeOrder,
+          orders: state.orders.map((o) => (o.id === payload.orderId ? updatedOrder : o)),
+          ordersById: { ...state.ordersById, [payload.orderId]: updatedOrder },
+          liveLocation: nextLive,
+          riderLocation: nextCoords,
+          realtimeError: null,
+        };
+      });
+    },
+
+    refreshLiveLocationFreshness: (nowMs: number = Date.now()) => {
+      const current = get().liveLocation;
+      if (!current) return;
+      const nextAvailability = evaluateLocationFreshness(current, undefined, nowMs);
+      if (nextAvailability === 'UNAVAILABLE') {
+        set({ liveLocation: null, riderLocation: null });
+      } else if (nextAvailability !== current.availability) {
+        set({
+          liveLocation: {
+            ...current,
+            availability: nextAvailability,
+          },
+        });
+      }
+    },
+
     setOrderSocketState: (orderSocketState: OrderSocketConnectionState) => {
       set({ orderSocketState });
     },
@@ -269,15 +365,44 @@ export const useOrderStore = create<OrderState>((set, get) => {
           return;
         }
         if (result.ok) {
-          set((prev) => ({
-            activeOrder: result.order,
-            orders: prev.orders.some((o) => o.id === result.order.id)
-              ? prev.orders.map((o) => (o.id === result.order.id ? result.order : o))
-              : prev.orders,
-            ordersById: { ...prev.ordersById, [result.order.id]: result.order },
-            isLoadingOrder: false,
-            orderError: null,
-          }));
+          set((prev) => {
+            const isSameOrder = prev.liveLocation?.orderId === result.order.id;
+            const terminal = isTerminalOrderStatus(result.order.status);
+            let nextLive: DeliveryLiveLocation | null = null;
+            let nextRiderCoords: Coordinates | null = null;
+
+            if (!terminal) {
+              if (result.riderLocation) {
+                nextLive = result.riderLocation;
+                nextRiderCoords = {
+                  latitude: result.riderLocation.latitude,
+                  longitude: result.riderLocation.longitude,
+                };
+              } else if (isSameOrder && prev.liveLocation) {
+                // Keep last-known rider location as offline/reconnect fallback
+                const freshness = evaluateLocationFreshness(prev.liveLocation);
+                if (freshness !== 'UNAVAILABLE') {
+                  nextLive = { ...prev.liveLocation, availability: freshness };
+                  nextRiderCoords = {
+                    latitude: prev.liveLocation.latitude,
+                    longitude: prev.liveLocation.longitude,
+                  };
+                }
+              }
+            }
+
+            return {
+              activeOrder: result.order,
+              orders: prev.orders.some((o) => o.id === result.order.id)
+                ? prev.orders.map((o) => (o.id === result.order.id ? result.order : o))
+                : prev.orders,
+              ordersById: { ...prev.ordersById, [result.order.id]: result.order },
+              liveLocation: nextLive,
+              riderLocation: nextRiderCoords,
+              isLoadingOrder: false,
+              orderError: null,
+            };
+          });
         } else {
           set((prev) => {
             const shouldClearUnauthorized =

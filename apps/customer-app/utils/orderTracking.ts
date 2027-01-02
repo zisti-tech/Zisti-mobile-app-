@@ -323,28 +323,39 @@ function isFiniteCoord(coord?: Coordinates | null): coord is Coordinates {
   );
 }
 
+const LIVE_TRACKABLE_STAGES: ReadonlyArray<OrderStatus> = [
+  'ORDER_CONFIRMED',
+  'PREPARING',
+  'READY_FOR_PICKUP',
+  'PICKED_UP',
+  'OUT_FOR_DELIVERY',
+];
+
 /**
  * Returns true only when genuine live (or __DEV__-simulated) rider coordinates exist
- * during an active pickup/delivery trip, never treating static coordinates as live GPS.
+ * for the tracked order during an active assigned stage, never treating static
+ * or zero coordinates as live GPS.
  */
 export function hasGenuineLiveLocation(
   order: Order | null | undefined,
   liveLocation?: DeliveryLiveLocation | null
 ): boolean {
   if (!order) return false;
-  if (order.status !== 'PICKED_UP' && order.status !== 'OUT_FOR_DELIVERY') {
+  if (!LIVE_TRACKABLE_STAGES.includes(order.status)) {
     return false;
   }
   if (!liveLocation) return false;
+  if (liveLocation.orderId && liveLocation.orderId !== order.id) {
+    return false;
+  }
   if (liveLocation.isSimulated && !__DEV__) {
     return false;
   }
   if (liveLocation.availability === 'UNAVAILABLE') {
     return false;
   }
-  return (
-    isFiniteCoord({ latitude: liveLocation.latitude, longitude: liveLocation.longitude }) &&
-    isFiniteCoord(order.restaurant?.coordinates) &&
-    isFiniteCoord(order.deliveryAddress?.coordinates)
-  );
+  return isFiniteCoord({
+    latitude: liveLocation.latitude,
+    longitude: liveLocation.longitude,
+  });
 }

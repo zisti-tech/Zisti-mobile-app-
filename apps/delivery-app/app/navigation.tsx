@@ -36,44 +36,71 @@ function isValidCoord(c?: Coordinates | null): c is Coordinates {
 
 export default function DeliveryNavigationScreen() {
   const router = useRouter();
-  const { activeDelivery, advanceStageRemote, pickupOrderRemote, uploadLocation } =
-    useDeliveryStore();
+  const {
+    activeDelivery,
+    advanceStageRemote,
+    pickupOrderRemote,
+    uploadLocation,
+    gpsTrackingStatus,
+    gpsError,
+  } = useDeliveryStore();
   const mapRef = useRef<MapView | null>(null);
 
   const [partnerCoords, setPartnerCoords] = useState<Coordinates | null>(null);
-  const [locationDenied, setLocationDenied] = useState(false);
+  const [gpsStatus, setGpsStatus] = useState<
+    'LOADING' | 'ACTIVE' | 'PERMISSION_DENIED' | 'GPS_DISABLED' | 'UNAVAILABLE'
+  >('LOADING');
+  const [locationRetryNonce, setLocationRetryNonce] = useState(0);
   const [pickupModalVisible, setPickupModalVisible] = useState(false);
   const [pickupOtp, setPickupOtp] = useState('');
   const [pickupError, setPickupError] = useState<string | null>(null);
   const [isPickingUp, setIsPickingUp] = useState(false);
 
+  const activeOrderId = activeDelivery?.orderId ?? null;
+
   useEffect(() => {
+    if (!activeOrderId) {
+      setGpsStatus('LOADING');
+      return;
+    }
+
     let mounted = true;
     let watchSub: Location.LocationSubscription | null = null;
+    setGpsStatus('LOADING');
 
     void (async () => {
       try {
         const enabled = await Location.hasServicesEnabledAsync();
-        if (!enabled) return;
-
-        const perm = await Location.requestForegroundPermissionsAsync();
-        if (perm.status !== 'granted') {
-          if (mounted) setLocationDenied(true);
+        if (!enabled) {
+          if (mounted) setGpsStatus('GPS_DISABLED');
           return;
         }
 
-        if (activeDelivery) {
-          void startBackgroundDeliveryTracking();
+        const perm = await Location.requestForegroundPermissionsAsync();
+        if (perm.status !== 'granted') {
+          if (mounted) setGpsStatus('PERMISSION_DENIED');
+          return;
         }
+
+        void startBackgroundDeliveryTracking();
 
         const current = await Location.getCurrentPositionAsync({
           accuracy: Location.Accuracy.Balanced,
         });
         if (mounted && isValidCoord(current.coords)) {
-          setPartnerCoords({
+          const initialCoords = {
             latitude: current.coords.latitude,
             longitude: current.coords.longitude,
-          });
+          };
+          setPartnerCoords(initialCoords);
+          setGpsStatus('ACTIVE');
+          void uploadLocation(
+            {
+              ...initialCoords,
+              accuracyMeters: current.coords.accuracy ?? undefined,
+            },
+            { force: true },
+          );
         }
 
         watchSub = await Location.watchPositionAsync(
@@ -89,6 +116,7 @@ export default function DeliveryNavigationScreen() {
                 longitude: loc.coords.longitude,
               };
               setPartnerCoords(nextCoords);
+              setGpsStatus('ACTIVE');
               void uploadLocation({
                 ...nextCoords,
                 accuracyMeters: loc.coords.accuracy ?? undefined,
@@ -97,7 +125,7 @@ export default function DeliveryNavigationScreen() {
           }
         );
       } catch {
-        // Handle unavailable GPS cleanly
+        if (mounted) setGpsStatus('UNAVAILABLE');
       }
     })();
 
@@ -105,7 +133,7 @@ export default function DeliveryNavigationScreen() {
       mounted = false;
       watchSub?.remove();
     };
-  }, []);
+  }, [activeOrderId, locationRetryNonce, uploadLocation]);
 
   const handleRecenter = useCallback(() => {
     if (!partnerCoords) return;
@@ -341,7 +369,7 @@ export default function DeliveryNavigationScreen() {
           </TouchableOpacity>
         )}
 
-        {locationDenied && (
+        {gpsStatus === 'PERMISSION_DENIED' && (
           <TouchableOpacity
             style={styles.permissionBanner}
             onPress={() => void Linking.openSettings()}
@@ -352,6 +380,43 @@ export default function DeliveryNavigationScreen() {
             </Text>
           </TouchableOpacity>
         )}
+
+        {gpsStatus === 'GPS_DISABLED' && (
+          <TouchableOpacity
+            style={styles.permissionBanner}
+            onPress={() => setLocationRetryNonce((n) => n + 1)}
+          >
+            <Ionicons name="location-outline" size={16} color="#92400E" />
+            <Text style={styles.permissionText}>
+              GPS is disabled. Turn on Location Services and tap to retry.
+            </Text>
+          </TouchableOpacity>
+        )}
+
+        {gpsStatus === 'UNAVAILABLE' && (
+          <TouchableOpacity
+            style={styles.permissionBanner}
+            onPress={() => setLocationRetryNonce((n) => n + 1)}
+          >
+            <Ionicons name="alert-circle-outline" size={16} color="#92400E" />
+            <Text style={styles.permissionText}>
+              Location currently unavailable. Tap to retry.
+            </Text>
+          </TouchableOpacity>
+        )}
+
+        {gpsStatus === 'ACTIVE' &&
+          (gpsTrackingStatus === 'OFFLINE_ERROR' || gpsTrackingStatus === 'SESSION_EXPIRED') && (
+            <View style={styles.permissionBanner}>
+              <Ionicons name="cloud-offline-outline" size={16} color="#92400E" />
+              <Text style={styles.permissionText}>
+                {gpsError ||
+                  (gpsTrackingStatus === 'SESSION_EXPIRED'
+                    ? 'Session expired. Please sign in again.'
+                    : 'Offline: location sync paused and will retry automatically.')}
+              </Text>
+            </View>
+          )}
       </View>
 
       {/* Floating Bottom Action Sheet */}

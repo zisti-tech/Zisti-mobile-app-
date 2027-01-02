@@ -48,6 +48,28 @@ export interface CompleteDeliveryResult {
   message?: string;
 }
 
+export type DeliveryGpsTrackingStatus =
+  | 'IDLE'
+  | 'TRACKING'
+  | 'OFFLINE_ERROR'
+  | 'SESSION_EXPIRED';
+
+export interface UploadLocationResult {
+  ok: boolean;
+  code?:
+    | 'NO_ACTIVE_DELIVERY'
+    | 'UNAUTHENTICATED'
+    | 'INVALID_COORDINATES'
+    | 'IN_FLIGHT'
+    | 'THROTTLED'
+    | 'SESSION_EXPIRED'
+    | 'NETWORK_ERROR'
+    | 'BACKEND_UNAVAILABLE';
+  message?: string;
+}
+
+export const FOREGROUND_GPS_MIN_INTERVAL_MS = 8_000;
+
 interface DeliveryState {
   profile: (DeliveryPartnerProfile & PartnerProfileDetails) | null;
   isOnline: boolean;
@@ -61,6 +83,11 @@ interface DeliveryState {
   isDispatchActionInFlight: boolean;
   activeDelivery: ActiveDeliveryTask | null;
   earningsHistory: DeliveryHistoryItem[];
+  gpsTrackingStatus: DeliveryGpsTrackingStatus;
+  lastLocationUploadedAt: string | null;
+  gpsError: string | null;
+  _isLocationUploadInFlight?: boolean;
+  _lastLocationUploadMs?: number;
   setActiveOffer: (offer: DeliveryOffer | null) => void;
   toggleDuty: () => { ok: boolean; message?: string };
   syncAvailability: () => Promise<{ ok: boolean; message?: string }>;
@@ -73,7 +100,10 @@ interface DeliveryState {
   clearActiveDelivery: () => void;
   pickupOrderRemote: (pickupOtp: string) => Promise<{ ok: boolean; message?: string }>;
   advanceStageRemote: (nextStatus: DeliveryTaskStatus) => Promise<{ ok: boolean; message?: string }>;
-  uploadLocation: (coords: { latitude: number; longitude: number; accuracyMeters?: number }) => Promise<void>;
+  uploadLocation: (
+    coords: { latitude: number; longitude: number; accuracyMeters?: number },
+    options?: { force?: boolean; minIntervalMs?: number },
+  ) => Promise<UploadLocationResult>;
   acceptOffer: (offer: DeliveryOffer) => void;
   declineOffer: () => void;
   completeDelivery: (enteredOtp: string) => Promise<CompleteDeliveryResult>;
@@ -94,6 +124,11 @@ export const useDeliveryStore = create<DeliveryState>((set, get) => ({
   isDispatchActionInFlight: false,
   activeDelivery: null,
   earningsHistory: [],
+  gpsTrackingStatus: 'IDLE',
+  lastLocationUploadedAt: null,
+  gpsError: null,
+  _isLocationUploadInFlight: false,
+  _lastLocationUploadMs: 0,
 
   setActiveOffer: (offer) => set({ activeOffer: offer }),
 
@@ -350,7 +385,13 @@ export const useDeliveryStore = create<DeliveryState>((set, get) => ({
   },
 
   clearActiveDelivery: () => {
-    set({ activeDelivery: null });
+    set({
+      activeDelivery: null,
+      gpsTrackingStatus: 'IDLE',
+      gpsError: null,
+      _isLocationUploadInFlight: false,
+      _lastLocationUploadMs: 0,
+    });
     void stopBackgroundDeliveryTracking();
   },
 
@@ -420,15 +461,123 @@ export const useDeliveryStore = create<DeliveryState>((set, get) => ({
     return { ok: true };
   },
 
-  uploadLocation: async (coords) => {
-    const { activeDelivery } = get();
-    if (!activeDelivery || !getDeliveryDispatchApiBaseUrl()) return;
-    const accessToken = usePartnerAuthStore.getState().accessToken;
-    if (!accessToken) return;
-    await deliveryDispatchService.uploadLocation(accessToken, activeDelivery.orderId, {
-      ...coords,
-      recordedAt: new Date().toISOString(),
-    });
+  uploadLocation: async (coords, options) => {
+    const { activeDelivery, _isLocationUploadInFlight, _lastLocationUploadMs } = get();
+    if (!activeDelivery) {
+      return {
+        ok: false,
+        code: 'NO_ACTIVE_DELIVERY',
+        message: 'No active delivery to track.',
+      };
+    }
+    if (!getDeliveryDispatchApiBaseUrl()) {
+      return {
+        ok: false,
+        code: 'BACKEND_UNAVAILABLE',
+        message: 'Location service is not configured.',
+      };
+    }
+    const { accessToken, isAuthenticated } = usePartnerAuthStore.getState();
+    if (!isAuthenticated || !accessToken) {
+      set({
+        gpsTrackingStatus: 'SESSION_EXPIRED',
+        gpsError: 'Session expired. Please sign in again to share live location.',
+      });
+      void stopBackgroundDeliveryTracking();
+      return {
+        ok: false,
+        code: 'UNAUTHENTICATED',
+        message: 'Authentication required to update rider location.',
+      };
+    }
+
+    const { latitude, longitude } = coords;
+    if (
+      typeof latitude !== 'number' ||
+      typeof longitude !== 'number' ||
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180 ||
+      (latitude === 0 && longitude === 0)
+    ) {
+      return {
+        ok: false,
+        code: 'INVALID_COORDINATES',
+        message: 'Invalid GPS coordinates.',
+      };
+    }
+
+    if (_isLocationUploadInFlight) {
+      return { ok: false, code: 'IN_FLIGHT', message: 'Location upload already in progress.' };
+    }
+
+    const nowMs = Date.now();
+    const minIntervalMs = options?.minIntervalMs ?? FOREGROUND_GPS_MIN_INTERVAL_MS;
+    if (!options?.force && _lastLocationUploadMs && nowMs - _lastLocationUploadMs < minIntervalMs) {
+      return { ok: false, code: 'THROTTLED', message: 'Location update throttled.' };
+    }
+
+    set({ _isLocationUploadInFlight: true });
+    try {
+      const res = await deliveryDispatchService.uploadLocation(
+        accessToken,
+        activeDelivery.orderId,
+        {
+          latitude,
+          longitude,
+          accuracyMeters: coords.accuracyMeters,
+          recordedAt: new Date(nowMs).toISOString(),
+        },
+      );
+
+      if (res.ok) {
+        set({
+          gpsTrackingStatus: 'TRACKING',
+          lastLocationUploadedAt: res.data.lastLocationAt || new Date(nowMs).toISOString(),
+          gpsError: null,
+          _lastLocationUploadMs: nowMs,
+        });
+        return { ok: true };
+      }
+
+      if (res.code === 'UNAUTHORIZED' || res.code === 'FORBIDDEN') {
+        set({
+          gpsTrackingStatus: 'SESSION_EXPIRED',
+          gpsError: 'Your session expired. Sign in again to resume live location sharing.',
+        });
+        void stopBackgroundDeliveryTracking();
+        return {
+          ok: false,
+          code: 'SESSION_EXPIRED',
+          message: res.message,
+        };
+      }
+
+      set({
+        gpsTrackingStatus: 'OFFLINE_ERROR',
+        gpsError: res.message || 'Unable to sync GPS location. Will retry automatically.',
+      });
+      return {
+        ok: false,
+        code: 'NETWORK_ERROR',
+        message: res.message,
+      };
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Network error while updating location.';
+      set({
+        gpsTrackingStatus: 'OFFLINE_ERROR',
+        gpsError: msg,
+      });
+      return { ok: false, code: 'NETWORK_ERROR', message: msg };
+    } finally {
+      set({ _isLocationUploadInFlight: false });
+    }
   },
 
   acceptOffer: (offer: DeliveryOffer) => {
@@ -522,6 +671,10 @@ export const useDeliveryStore = create<DeliveryState>((set, get) => ({
         _assignmentRequestSeq: (s._assignmentRequestSeq ?? 0) + 1,
         _offersRequestSeq: (s._offersRequestSeq ?? 0) + 1,
         activeDelivery: null,
+        gpsTrackingStatus: 'IDLE',
+        gpsError: null,
+        _isLocationUploadInFlight: false,
+        _lastLocationUploadMs: 0,
         isDispatchActionInFlight: false,
         earningsHistory: [newHistoryItem, ...earningsHistory],
         profile: profile

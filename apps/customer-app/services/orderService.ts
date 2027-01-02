@@ -1,6 +1,7 @@
-import type { CartItem, Order, OrderStatus } from '@zisti/shared';
+import type { CartItem, DeliveryLiveLocation, Order, OrderStatus } from '@zisti/shared';
 import { getCustomerApiUrl } from '../utils/apiConfig';
 import { customerApiRequest } from './apiClient';
+import { evaluateLocationFreshness, isValidGpsCoordinate } from './realtimeTrackingService';
 
 export interface OrderQuoteItemInput {
   dishId: string;
@@ -41,7 +42,12 @@ export type CreateOrderResult =
   | { ok: false; code: string; message: string };
 
 export type FetchOrderResult =
-  | { ok: true; order: Order }
+  | {
+      ok: true;
+      order: Order;
+      riderLocation?: DeliveryLiveLocation | null;
+      etaMinutes?: number | null;
+    }
   | {
       ok: false;
       code: 'ENDPOINT_NOT_CONFIGURED' | 'NOT_FOUND' | 'UNAUTHORIZED' | 'NETWORK_ERROR';
@@ -95,6 +101,8 @@ export interface CloudOrderRecord {
     imageUrl?: string | null;
     lat?: number | null;
     lng?: number | null;
+    latitude?: number | null;
+    longitude?: number | null;
     coordinates?: { latitude: number; longitude: number };
   } | null;
   items?: CloudOrderItemRecord[];
@@ -107,6 +115,7 @@ export interface CloudOrderRecord {
   totalAmount?: number;
   pricing?: Order['pricing'];
   address?: string;
+  deliveryCoords?: { lat: number; lng: number } | null;
   deliveryAddress?: Order['deliveryAddress'];
   couponCode?: string | null;
   paymentMethod?: string;
@@ -124,6 +133,13 @@ export interface CloudOrderRecord {
     phone?: string;
     rating?: number;
     vehicleNumber?: string;
+  } | null;
+  riderLocation?: {
+    riderId?: string;
+    lat: number;
+    lng: number;
+    etaMinutes?: number;
+    updatedAt?: string | null;
   } | null;
   deliveryPartner?: Order['deliveryPartner'];
 }
@@ -167,11 +183,13 @@ export function mapCloudOrderToOrder(raw: CloudOrderRecord): Order {
       ? rawRestAddr
       : rawRestAddr?.fullAddress || '';
 
+  const rawRestLat = raw.restaurant?.lat ?? raw.restaurant?.latitude;
+  const rawRestLng = raw.restaurant?.lng ?? raw.restaurant?.longitude;
   const restCoords =
     raw.restaurant?.coordinates ||
     (typeof rawRestAddr === 'object' && rawRestAddr?.coordinates) ||
-    (typeof raw.restaurant?.lat === 'number' && typeof raw.restaurant?.lng === 'number'
-      ? { latitude: raw.restaurant.lat, longitude: raw.restaurant.lng }
+    (typeof rawRestLat === 'number' && typeof rawRestLng === 'number'
+      ? { latitude: rawRestLat, longitude: rawRestLng }
       : { latitude: 0, longitude: 0 });
 
   const mappedItems: CartItem[] = (raw.items || []).map((item, idx) => {
@@ -225,6 +243,12 @@ export function mapCloudOrderToOrder(raw: CloudOrderRecord): Order {
       Math.max(0, itemTotal + deliveryFee + platformFee + taxes - discount)
   );
 
+  const validRiderLocation =
+    raw.riderLocation &&
+    isValidGpsCoordinate(raw.riderLocation.lat, raw.riderLocation.lng)
+      ? raw.riderLocation
+      : null;
+
   const riderSource = raw.deliveryPartner || raw.rider;
   const deliveryPartner: Order['deliveryPartner'] =
     riderSource && riderSource.id
@@ -234,13 +258,14 @@ export function mapCloudOrderToOrder(raw: CloudOrderRecord): Order {
           phone: riderSource.phone || '',
           rating: Number(riderSource.rating ?? 0),
           vehicleNumber: riderSource.vehicleNumber || '',
-          currentLocation:
-            'currentLocation' in riderSource &&
-            riderSource.currentLocation &&
-            typeof (riderSource.currentLocation as { latitude?: unknown }).latitude === 'number' &&
-            typeof (riderSource.currentLocation as { longitude?: unknown }).longitude === 'number'
-              ? (riderSource.currentLocation as { latitude: number; longitude: number })
-              : { latitude: 0, longitude: 0 },
+          currentLocation: validRiderLocation
+            ? { latitude: validRiderLocation.lat, longitude: validRiderLocation.lng }
+            : 'currentLocation' in riderSource &&
+              riderSource.currentLocation &&
+              typeof (riderSource.currentLocation as { latitude?: unknown }).latitude === 'number' &&
+              typeof (riderSource.currentLocation as { longitude?: unknown }).longitude === 'number'
+            ? (riderSource.currentLocation as { latitude: number; longitude: number })
+            : { latitude: 0, longitude: 0 },
         }
       : undefined;
 
@@ -268,6 +293,18 @@ export function mapCloudOrderToOrder(raw: CloudOrderRecord): Order {
       ? rawPayment
       : 'UPI';
 
+  const mappedDeliveryCoords =
+    raw.deliveryCoords && isValidGpsCoordinate(raw.deliveryCoords.lat, raw.deliveryCoords.lng)
+      ? { latitude: raw.deliveryCoords.lat, longitude: raw.deliveryCoords.lng }
+      : { latitude: 0, longitude: 0 };
+
+  const etaFromRider =
+    typeof validRiderLocation?.etaMinutes === 'number' &&
+    Number.isFinite(validRiderLocation.etaMinutes) &&
+    validRiderLocation.etaMinutes > 0
+      ? `${Math.round(validRiderLocation.etaMinutes)} mins`
+      : null;
+
   return {
     id: raw.id,
     customerId: raw.customerId || raw.user?.id || '',
@@ -278,7 +315,7 @@ export function mapCloudOrderToOrder(raw: CloudOrderRecord): Order {
       addressLine: raw.address || '',
       city: '',
       pincode: '',
-      coordinates: { latitude: 0, longitude: 0 },
+      coordinates: mappedDeliveryCoords,
     },
     restaurant: {
       id: restaurantId,
@@ -310,9 +347,31 @@ export function mapCloudOrderToOrder(raw: CloudOrderRecord): Order {
     otp: deliveryOtp,
     otpExpiresAt: raw.otpExpiresAt,
     placedAt: placedAtFormatted,
-    estimatedDeliveryTime: raw.estimatedDeliveryTime || '30-40 mins',
+    estimatedDeliveryTime: etaFromRider || raw.estimatedDeliveryTime || '30-40 mins',
     cancellationReason: raw.cancellationReason || undefined,
     deliveryPartner,
+  };
+}
+
+export function mapCloudRiderLocation(
+  raw: CloudOrderRecord,
+): DeliveryLiveLocation | null {
+  const rl = raw.riderLocation;
+  if (!rl || !isValidGpsCoordinate(rl.lat, rl.lng)) {
+    return null;
+  }
+  const updatedAt = rl.updatedAt || new Date().toISOString();
+  const base: DeliveryLiveLocation = {
+    orderId: raw.id,
+    deliveryPartnerId: rl.riderId || raw.rider?.id || raw.deliveryPartner?.id || '',
+    latitude: rl.lat,
+    longitude: rl.lng,
+    updatedAt,
+    availability: 'LIVE',
+  };
+  return {
+    ...base,
+    availability: evaluateLocationFreshness(base),
   };
 }
 
@@ -507,7 +566,20 @@ export async function fetchOrderById(
     };
   }
 
-  return { ok: true, order: mapCloudOrderToOrder(orderRecord) };
+  const mappedOrder = mapCloudOrderToOrder(orderRecord);
+  const mappedRiderLocation = mapCloudRiderLocation(orderRecord);
+  const etaMinutes =
+    typeof orderRecord.riderLocation?.etaMinutes === 'number' &&
+    Number.isFinite(orderRecord.riderLocation.etaMinutes)
+      ? orderRecord.riderLocation.etaMinutes
+      : null;
+
+  return {
+    ok: true,
+    order: mappedOrder,
+    riderLocation: mappedRiderLocation,
+    etaMinutes,
+  };
 }
 
 /**

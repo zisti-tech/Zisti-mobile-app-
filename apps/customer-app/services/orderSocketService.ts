@@ -27,6 +27,15 @@ export interface RiderAssignedPayload {
   };
 }
 
+export interface RiderLocationUpdatePayload {
+  orderId: string;
+  riderId?: string;
+  lat: number;
+  lng: number;
+  etaMinutes?: number;
+  updatedAt?: string;
+}
+
 export type OrderSocketConnectionState =
   | 'DISCONNECTED'
   | 'CONNECTING'
@@ -36,6 +45,7 @@ export type OrderSocketConnectionState =
 export interface CustomerOrderSocketCallbacks {
   onOrderStatusUpdated?: (payload: OrderStatusUpdatedPayload) => void;
   onRiderAssigned?: (payload: RiderAssignedPayload) => void;
+  onRiderLocationUpdate?: (payload: RiderLocationUpdatePayload) => void;
   onConnectionChange?: (state: OrderSocketConnectionState) => void;
   onError?: (message: string) => void;
 }
@@ -75,8 +85,7 @@ export interface CustomerOrderSocketSubscription {
  * - emit: `join_customer` with `userId`
  * - listen: `order_status_updated` ({ orderId, status, restaurantId })
  * - listen: `rider_assigned`
- *
- * Rider GPS coordinates are not broadcast by the backend in this phase.
+ * - listen: `rider_location_update` ({ orderId, riderId, lat, lng, etaMinutes, updatedAt })
  */
 export function subscribeToCustomerOrderEvents(
   userId: string,
@@ -99,6 +108,7 @@ export function subscribeToCustomerOrderEvents(
   let socket: SocketLike | null = null;
   let lastStatusKey = '';
   let lastRiderKey = '';
+  let lastLocationKey = '';
 
   const factory = options?.socketFactory ?? defaultSocketFactory;
 
@@ -139,6 +149,27 @@ export function subscribeToCustomerOrderEvents(
     callbacks.onRiderAssigned?.(payload);
   };
 
+  const handleRiderLocationUpdate = (payload: RiderLocationUpdatePayload) => {
+    if (!active || !payload || !payload.orderId) return;
+    if (
+      typeof payload.lat !== 'number' ||
+      typeof payload.lng !== 'number' ||
+      !Number.isFinite(payload.lat) ||
+      !Number.isFinite(payload.lng) ||
+      payload.lat < -90 ||
+      payload.lat > 90 ||
+      payload.lng < -180 ||
+      payload.lng > 180 ||
+      (payload.lat === 0 && payload.lng === 0)
+    ) {
+      return;
+    }
+    const dedupKey = `${payload.orderId}:${payload.riderId || ''}:${payload.lat.toFixed(6)}:${payload.lng.toFixed(6)}:${payload.updatedAt || ''}`;
+    if (dedupKey === lastLocationKey) return;
+    lastLocationKey = dedupKey;
+    callbacks.onRiderLocationUpdate?.(payload);
+  };
+
   const start = async () => {
     let token = options?.accessToken ?? null;
     if (token === null) {
@@ -167,6 +198,7 @@ export function subscribeToCustomerOrderEvents(
     socket.on('connect_error', handleConnectError);
     socket.on('order_status_updated', handleOrderStatusUpdated);
     socket.on('rider_assigned', handleRiderAssigned);
+    socket.on('rider_location_update', handleRiderLocationUpdate);
 
     if (socket.connected) {
       handleConnect();
@@ -184,6 +216,7 @@ export function subscribeToCustomerOrderEvents(
         socket.off('connect_error', handleConnectError);
         socket.off('order_status_updated', handleOrderStatusUpdated);
         socket.off('rider_assigned', handleRiderAssigned);
+        socket.off('rider_location_update', handleRiderLocationUpdate);
         socket.disconnect();
         socket = null;
       }
